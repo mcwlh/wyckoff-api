@@ -1,5 +1,4 @@
 import os
-import re
 import time
 import requests
 import pandas as pd
@@ -12,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (实战直白版)", version="4.5.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (大白话+专业逐日双轨版)", version="4.6.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -25,14 +24,13 @@ TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
-# 内存行情缓存与股票中文名缓存
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
 CACHE_TTL_SECONDS = 180
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.5.0"}
+    return {"status": "ok", "version": "4.6.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -47,7 +45,6 @@ def normalize_code(symbol: str):
 def get_stock_name(ts_code: str, bs_code: str, sina_code: str) -> str:
     if ts_code in NAME_CACHE:
         return NAME_CACHE[ts_code]
-    # 1. 优先极速请求腾讯财经轻量行情接口获取中文简称（毫秒级，无需登录）
     try:
         resp = requests.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=3)
         resp.encoding = "gbk"
@@ -58,7 +55,6 @@ def get_stock_name(ts_code: str, bs_code: str, sina_code: str) -> str:
             return name
     except Exception:
         pass
-    # 2. 兜底走 Baostock 基础信息查询
     try:
         lg = bs.login()
         if lg.error_code == '0':
@@ -232,9 +228,9 @@ def call_zhipu(messages: List[Dict[str, str]]) -> str:
         "model": "glm-4-flash",
         "messages": messages,
         "temperature": 0.25,
-        "max_tokens": 1500
+        "max_tokens": 2200
     }
-    resp = requests.post(zhipu_url, headers=headers, json=payload, timeout=55)
+    resp = requests.post(zhipu_url, headers=headers, json=payload, timeout=58)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"智谱 API 调用失败 ({resp.status_code}): {resp.text}")
     resp_json = resp.json()
@@ -243,17 +239,29 @@ def call_zhipu(messages: List[Dict[str, str]]) -> str:
     except (KeyError, IndexError):
         raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
-ACTION_RULE_PROMPT = """
-每次回答末尾必须单独输出紧凑的【大白话交易参考卡】（禁止空话，直接给点位和条件，严格锚定最新K线）：
-- **真假突破定性**：【真突破可跟 / 假突破诱多陷阱 / 突破前蓄势观望 / 破位走弱】四选一 + 一句话大白话理由
-- **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一（明确告诉散户现在该干嘛）
-- **买点触发条件**：跌到 **XX.XX元** 企稳缩量可低吸，或放量突破 **XX.XX元**（量比需大于 1.3）确认真突破再进
-- **硬止损与目标位**：收盘跌破 **XX.XX元** 无条件止损离场；往上第一目标先看 **XX.XX元**"""
+DUAL_OUTPUT_SPEC = """
+【严格双段输出格式要求】
+你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
-STYLE_RULE = """
-【语言与排版铁律】
-1. 必须说通俗大白话！所有专业术语（如Spring、UTAD、OBV背离、3浪/B浪）后面必须立刻用括号或大白话解释主力在干嘛（比如：“主力挖坑洗盘”、“拉高诱多出货”、“资金没跟上是假涨”），让普通股民一眼看懂。
-2. 篇幅紧凑干练，去掉一切客套废话和长篇理论说教，直接结合具体日期和价格给结论。"""
+第一部分（放在 `===PRO_DETAIL===` 之前）：【大白话速览与交易参考卡】
+- 必须说通俗大白话！所有专业词直接翻译成主力在干嘛（吸筹/洗盘/诱多出货/真突破），不讲空话。
+- 包含：
+  1. **一句话核心结论**：当前主力意图、是真突破还是假动作、散户该怎么应对。
+  2. **四维核心要点速览**：用 4 条简短大白话概括主力动作（威科夫）、资金是否跟上（OBV背离与否）、高低点趋势（道氏）、波浪动力位置。
+  3. **【大白话交易参考卡】**（严格锚定最新K线）：
+     - **真假突破定性**：【真突破可跟 / 假突破诱多陷阱 / 突破前蓄势观望 / 破位走弱】四选一 + 一句话理由
+     - **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
+     - **买点触发条件**：跌到 **XX.XX元** 企稳缩量可低吸，或放量突破 **XX.XX元**（量比 > 1.3）确认真突破再进
+     - **硬止损与目标位**：收盘跌破 **XX.XX元** 无条件止损离场；往上第一目标先看 **XX.XX元**
+
+===PRO_DETAIL===
+
+第二部分（放在 `===PRO_DETAIL===` 之后）：【专业四维量价与逐日/逐K线深度研判】
+- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、开高低收价格、vol_ratio、OBV数值、MA20/MA50）：
+  1. **逐日/逐根K线微观量价拆解**：按时间顺序逐条剖析近期（尤其是最近 5～10 根）K线的开盘强弱、盘中承接、上下影线博弈、尾盘收盘位置及量比变化。
+  2. **威科夫结构与关键事件定位**：精准标注 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS 的具体日期与价格边界，分析“努力与结果”背离。
+  3. **OBV 能量潮定量验证**：对比股价波段峰值与 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
+  4. **道氏高低点序列与艾略特波浪推演**：完整梳理波段 Peak/Trough 序列与浪型划分（3浪推动 vs 5浪衰竭 vs B浪/楔形诱多），给出专业风控推演。"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
@@ -271,33 +279,19 @@ def analyze_stock(req: AnalyzeReq):
     data = get_wyckoff_data(req.symbol, req.days, req.freq)
     lb = data["latest_bar"]
     unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
-    micro_hint = ""
-    if req.freq == "d" and req.days <= 10:
-        micro_hint = f"\n【短线逐日拆解】本次看最近 {req.days} 个交易日，用大白话逐日点评这 {req.days} 天每天主力是吸筹、洗盘还是出货。"
-    elif req.freq != "d":
-        micro_hint = f"\n【分时结构拆解】本次看 {data['freq_label']}，直白说明分时多空分界线和突破回踩情况。"
 
-    init_prompt = f"""你是一位实战派A股操盘手，擅长把威科夫操盘法、OBV能量潮、道氏理论和波浪理论翻译成普通人一眼看懂的大白话，直接给出买卖参考。
-{STYLE_RULE}
+    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论与艾略特波浪理论**的A股实战派分析专家。
+标的：**{data['display_title']}**，最近 {data['bars_count']} {unit_name}量价与指标数据（CSV格式）：
 
-标的：**{data['display_title']}**，最近 {data['bars_count']} {unit_name}量价数据：
 {data['ohlcv_csv']}
 
-最新一根K线（{lb['trade_date']}）：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），量比 {lb['vol_ratio']}，OBV={lb['obv']}（10日均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。{micro_hint}
-用户关注点：{req.question if req.question else '判断当前走势强弱与关键位真假突破，给出直接买卖参考'}
+最新一根K线（{lb['trade_date']}）快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），量比 {lb['vol_ratio']}，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
+用户关注点：{req.question if req.question else '全面拆解当前走势，重点验证关键边界的真假突破并给出买卖参考'}
 
-请按以下结构紧凑输出（引用具体日期与价格）：
-### 一句话核心结论
-（用一句最直白的话总结：现在主力在干嘛、是真突破还是假动作、散户该怎么应对）
-### 四维量价拆解（大白话版）
-1. **主力动作（威科夫量价）**：当前处于吸筹、拉升、派发还是下跌？关键日期的价格和成交量暴露了主力什么意图（有没有放量滞涨或缩量洗盘）？
-2. **资金真伪（OBV能量潮）**：股价涨跌时 `obv` 资金线是否同步跟上？如果股价创新高但 OBV 没创新高，直接点明“量价背离、小心假突破”。
-3. **高低点趋势（道氏结构）**：近期波段高点和低点是在一步步抬高还是走低？是否真正站稳了前期压力位？
-4. **波浪位置（动力强弱）**：目前是主升浪（3浪真突破），还是上涨末期（5浪衰竭）或下跌途中的反弹诱多（B浪）？
-{ACTION_RULE_PROMPT}"""
+{DUAL_OUTPUT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是一位说话直白、不绕弯子的A股实战操盘手，专精威科夫、OBV、道氏与波浪理论，所有分析必须通俗易懂、点位明确。"},
+        {"role": "system", "content": "你是一位兼顾通俗直白表达与专业量化盘口拆解的A股实战操盘专家，严格遵守 `===PRO_DETAIL===` 双段输出格式。"},
         {"role": "user", "content": init_prompt}
     ]
     result_text = call_zhipu(messages)
@@ -336,17 +330,17 @@ def chat_followup(req: ChatReq):
         latest_snippet = (
             f"\n\n【同步最新15根{fresh_data['freq_label']} ({fresh_data['display_title']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
-            f"请用大白话直接回答用户追问，不讲废话，并在文末更新【大白话交易参考卡】。"
+            f"请继续严格使用 `===PRO_DETAIL===` 分隔输出：前半部分用大白话直接回答追问并更新【大白话交易参考卡】；后半部分给出专业四维与最新逐K线量价依据。"
         )
     except Exception:
-        latest_snippet = "\n\n（注：基于历史上下文中的最新K线推演，用大白话直接回答，并在文末更新【大白话交易参考卡】。）"
+        latest_snippet = "\n\n（注：基于历史上下文最新K线推演，请继续严格使用 `===PRO_DETAIL===` 输出大白话交易参考卡与专业逐K线分析。）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": f"你是一位说话直白、实战派的A股操盘手。{STYLE_RULE}{ACTION_RULE_PROMPT}"}
+        {"role": "system", "content": "你是一位兼顾通俗直白表达与专业盘口拆解的A股实战操盘专家，回答追问时必须严格用 `===PRO_DETAIL===` 分隔【大白话答复+交易卡】与【专业四维与逐K线深度依据】。"}
     ] + patched_messages
 
     reply = call_zhipu(full_messages)
@@ -362,7 +356,7 @@ def index_page():
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>A股四维量价与真假突破研判终端</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 900px; margin: 0 auto; padding: 14px 14px 86px; line-height: 1.48; font-size: 0.94rem; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 920px; margin: 0 auto; padding: 14px 14px 86px; line-height: 1.48; font-size: 0.94rem; }
   h1 { color: #38bdf8; font-size: 1.25rem; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
   .badge { font-size: 0.75rem; background: #1e3a8a; color: #93c5fd; padding: 2px 8px; border-radius: 999px; font-weight: normal; }
   .card { background: #1e293b; padding: 14px 16px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
@@ -384,24 +378,29 @@ def index_page():
   .progress-track { width: 100%; height: 5px; background: #0f172a; border-radius: 999px; overflow: hidden; }
   .progress-fill { height: 100%; width: 5%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.4s ease; }
   .progress-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 4px; }
-  .msg-box { margin-bottom: 10px; padding: 12px 15px; border-radius: 10px; }
+  .msg-box { margin-bottom: 12px; padding: 12px 15px; border-radius: 10px; }
   .msg-ai { background: #1e293b; border-left: 3px solid #38bdf8; }
   .msg-user { background: #172554; border-right: 3px solid #60a5fa; margin-left: 32px; }
-  .msg-role { font-size: 0.76rem; color: #94a3b8; margin-bottom: 4px; font-weight: bold; }
-  .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 10px 0 4px; font-size: 1.0rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
+  .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed #334155; }
+  .msg-role { font-size: 0.78rem; color: #94a3b8; font-weight: bold; }
+  .pro-toggle-btn { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-size: 0.78rem; padding: 3px 10px; border-radius: 6px; font-weight: bold; cursor: pointer; }
+  .pro-toggle-btn:hover { background: #1d4ed8; color: #ffffff; }
+  .pro-panel { display: none; margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; }
+  .pro-panel-title { font-size: 0.8rem; color: #fbbf44; font-weight: bold; margin-bottom: 6px; }
+  .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 0.98rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
   .msg-body h2:first-child, .msg-body h3:first-child { margin-top: 2px; }
   .msg-body p { margin: 4px 0; }
   .msg-body strong { color: #fbbf44; }
-  .msg-body ul { padding-left: 18px; margin: 3px 0; }
+  .msg-body ul, .msg-body ol { padding-left: 18px; margin: 3px 0; }
   .msg-body li { margin-bottom: 2px; }
   #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 9px 14px; z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
-  #chat-inner { max-width: 900px; margin: 0 auto; display: flex; gap: 8px; }
+  #chat-inner { max-width: 920px; margin: 0 auto; display: flex; gap: 8px; }
 </style>
 </head>
 <body>
   <h1>
     <span>📈 A股四维量价与真假突破研判终端</span>
-    <span class="badge">大白话实战版 · 自动显示简称 · 威科夫/OBV/道氏/波浪</span>
+    <span class="badge">大白话交易卡 + 可展开专业逐日拆解</span>
   </h1>
   <div class="card">
     <div class="row">
@@ -440,13 +439,13 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取股票名称、K线行情与计算指标...</span>
-      <span id="progress-timer">已耗时 0.0s / 预计 ~10s</span>
+      <span id="progress-stage">⏳ 正在获取股票简称、K线行情与计算指标...</span>
+      <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div id="progress-sub" class="progress-sub">正在同步最新开高低收、5日量比、OBV能量潮与均线...</div>
+    <div id="progress-sub" class="progress-sub">正在同步开高低收、5日量比、OBV能量潮，并同时生成大白话参考卡与专业逐日拆解...</div>
   </div>
 
   <div id="status-bar" class="meta" style="display:none;">
@@ -458,19 +457,20 @@ def index_page():
 
   <div id="chat-bar">
     <div id="chat-inner">
-      <input id="followup-input" type="text" disabled placeholder="请先点击上方「开始四维研判」或载入历史档案，即可在此继续大白话追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
+      <input id="followup-input" type="text" disabled placeholder="请先点击上方「开始四维研判」或载入历史档案，即可在此继续追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
       <button id="send-btn" disabled onclick="sendFollowup()">同步K线并追问</button>
     </div>
   </div>
 
 <script>
-const STORAGE_KEY = 'wyckoff_4d_records_v4';
+const STORAGE_KEY = 'wyckoff_4d_records_v5';
 let chatHistory = [];
 let currentSymbol = "";
 let currentDisplayTitle = "";
 let currentFreq = "d";
 let currentRecordId = null;
 let timerInterval = null;
+let proPanelCounter = 0;
 
 function startTimer(isFollowup = false) {
   stopTimer();
@@ -498,19 +498,19 @@ function startTimer(isFollowup = false) {
 
     if (numSec <= 3.0) {
       pStage.innerText = '📡 阶段 1/3：匹配股票简称、拉取K线与计算OBV...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~10s`;
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在同步最新开高低收、5日量比、OBV_MA10 与 MA20/MA50...';
-    } else if (numSec <= 12.0) {
-      pStage.innerText = '🧠 阶段 2/3：生成大白话结论与具体买卖点位卡...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
-      pFill.style.width = Math.min(82, 25 + (numSec - 3) * 6) + '%';
+    } else if (numSec <= 14.0) {
+      pStage.innerText = '🧠 阶段 2/3：同步生成【大白话交易卡】与【专业逐日拆解】...';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
+      pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
       pSub.innerText = '正在交叉验证威科夫、OBV、道氏与波浪信号...';
     } else {
       const remain = Math.max(0, (50 - numSec)).toFixed(0);
       pStage.innerText = '⚡ 阶段 3/3：云端实例冷启动唤醒中（15分钟未用会自动休眠）...';
       pTimer.innerText = `已耗时 ${sec}s ｜ 唤醒倒计时约 ${remain}s`;
-      pFill.style.width = Math.min(96, 82 + (numSec - 12) * 0.4) + '%';
+      pFill.style.width = Math.min(96, 84 + (numSec - 14) * 0.35) + '%';
       pSub.innerText = '容器唤醒后将自动输出结果，请稍候...';
     }
   }, 200);
@@ -525,7 +525,6 @@ function stopTimer() {
   if (pBox) pBox.style.display = 'none';
 }
 
-// 紧凑型 Markdown 渲染（压缩多余空行，信息密度更高）
 function renderCompactMarkdown(md) {
   if (!md) return '';
   let clean = md.trim().replace(/\n{3,}/g, '\n\n');
@@ -543,12 +542,19 @@ function renderCompactMarkdown(md) {
   html = html.replace(/(<li>.*<\/li>\n?)+/g, '<ul>$&</ul>');
   html = html.replace(/\n\n/g, '<br>');
   html = html.replace(/\n/g, '<br>');
-  // 清理标题和列表前后的多余 <br>，保持版面紧凑
   html = html.replace(/(<\/h[234]>)<br>/g, '$1');
   html = html.replace(/<br>(<h[234]>)/g, '$1');
   html = html.replace(/(<\/ul>)<br>/g, '$1');
   html = html.replace(/<br>(<ul>)/g, '$1');
   return html;
+}
+
+function toggleProPanel(panelId, btnEl) {
+  const panel = document.getElementById(panelId);
+  if (!panel) return;
+  const isHidden = panel.style.display === 'none' || panel.style.display === '';
+  panel.style.display = isHidden ? 'block' : 'none';
+  btnEl.innerText = isHidden ? '🔼 收起专业逐日深度分析' : '📊 点开查看专业四维+逐日分析';
 }
 
 function setChatEnabled(enabled) {
@@ -557,8 +563,8 @@ function setChatEnabled(enabled) {
   input.disabled = !enabled;
   sendBtn.disabled = !enabled;
   input.placeholder = enabled
-    ? '已激活多轮模式！继续大白话追问（如：我成本XX元怎么操作？明日低吸点位在哪？）...'
-    : '请先点击上方「开始四维研判」或载入历史档案，即可在此继续大白话追问...';
+    ? '已激活多轮模式！继续追问（如：我成本XX元怎么操作？明日低吸点位在哪？）...'
+    : '请先点击上方「开始四维研判」或载入历史档案，即可在此继续追问...';
 }
 
 window.onload = () => {
@@ -672,7 +678,8 @@ function exportMarkdown() {
   let md = `# ${title}\n\n`;
   for (let i = 1; i < chatHistory.length; i++) {
     const m = chatHistory[i];
-    md += m.role === 'user' ? `## 🧑‍💻 追问\n${m.content}\n\n---\n\n` : `## 🤖 研判结论\n${m.content}\n\n---\n\n`;
+    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 📊 专业四维与逐日深度拆解\n');
+    md += m.role === 'user' ? `## 🧑‍💻 追问\n${cleanText}\n\n---\n\n` : `## 🤖 研判结论\n${cleanText}\n\n---\n\n`;
   }
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
   const a = document.createElement('a');
@@ -681,12 +688,39 @@ function exportMarkdown() {
   a.click();
 }
 
-function appendMessage(role, markdownText, autoScroll = true) {
+function appendMessage(role, rawText, autoScroll = true, footerNote = "") {
   const stream = document.getElementById('chat-stream');
   const div = document.createElement('div');
   div.className = role === 'user' ? 'msg-box msg-user' : 'msg-box msg-ai';
-  const roleLabel = role === 'user' ? '🧑‍💻 你的追问' : `🤖 实战研判 · ${currentDisplayTitle || currentSymbol}`;
-  div.innerHTML = `<div class="msg-role">${roleLabel}</div><div class="msg-body">${renderCompactMarkdown(markdownText)}</div>`;
+
+  if (role === 'user') {
+    div.innerHTML = `<div class="msg-role" style="margin-bottom:4px;">🧑‍💻 你的追问</div><div class="msg-body">${renderCompactMarkdown(rawText)}</div>`;
+  } else {
+    const parts = rawText.split('===PRO_DETAIL===');
+    const simplePart = parts[0] ? parts[0].trim() : rawText;
+    const proPart = parts.length > 1 ? parts.slice(1).join('\n').trim() : '';
+
+    proPanelCounter += 1;
+    const panelId = `pro-panel-${proPanelCounter}`;
+    const toggleBtnHtml = proPart
+      ? `<button class="pro-toggle-btn" onclick="toggleProPanel('${panelId}', this)">📊 点开查看专业四维+逐日分析</button>`
+      : '';
+    const proPanelHtml = proPart
+      ? `<div id="${panelId}" class="pro-panel"><div class="pro-panel-title">🔬 专业四维量化与逐日/逐K线深度拆解</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
+      : '';
+    const noteHtml = footerNote ? `<div style="font-size:0.76rem;color:#64748b;margin-top:6px;">${footerNote}</div>` : '';
+
+    div.innerHTML = `
+      <div class="msg-header">
+        <span class="msg-role">🤖 大白话实战研判 · ${currentDisplayTitle || currentSymbol}</span>
+        ${toggleBtnHtml}
+      </div>
+      <div class="msg-body">${renderCompactMarkdown(simplePart)}</div>
+      ${proPanelHtml}
+      ${noteHtml}
+    `;
+  }
+
   stream.appendChild(div);
   if (autoScroll) {
     window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
@@ -800,7 +834,7 @@ async function sendFollowup() {
       upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, existing.dataSource, existing.latestDate, existing.latestClose, chatHistory);
     }
 
-    appendMessage('assistant', data.reply + `\n*(本轮耗时 ${data.elapsed_sec}s)*`);
+    appendMessage('assistant', data.reply, true, `本轮同步最新K线推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
     chatHistory.pop();
