@@ -183,4 +183,79 @@ def index_page():
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 860px; margin: 0 auto; padding: 24px 16px; line-height: 1.6; }
   h1 { color: #38bdf8; font-size: 1.5rem; margin-bottom: 20px; }
   .card { background: #1e293b; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 20px; }
-  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom:
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  input, select, button { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 1rem; }
+  input { flex: 1; min-width: 130px; }
+  button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; }
+  button:hover { background: #0369a1; }
+  button:disabled { background: #475569; cursor: not-allowed; }
+  #result { background: #1e293b; padding: 24px; border-radius: 12px; display: none; }
+  #result h2, #result h3 { color: #7dd3fc; margin-top: 1.2em; }
+  #result strong { color: #fbbf44; }
+  .meta { font-size: 0.85rem; color: #94a3b8; margin-bottom: 16px; border-bottom: 1px solid #334155; padding-bottom: 8px; }
+</style>
+</head>
+<body>
+  <h1>📈 A股威科夫操盘法云端分析终端 (GLM-4-Flash)</h1>
+  <div class="card">
+    <div class="row">
+      <input id="symbol" type="text" placeholder="股票代码 (如 600519)" value="600519">
+      <select id="days">
+        <option value="60">近 60 交易日 (短线波段)</option>
+        <option value="120" selected>近 120 交易日 (标准周期)</option>
+        <option value="250">近 250 交易日 (大周期背景)</option>
+      </select>
+      <input id="code" type="password" placeholder="访问密码 (若未设可留空)">
+      <button id="btn" onclick="runAnalysis()">开始威科夫研判</button>
+    </div>
+    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充特定问题（例如：近期缩量回踩是否为Spring？或当前是否处于派发阶段？）">
+  </div>
+  <div id="result">
+    <div class="meta" id="meta"></div>
+    <div id="content"></div>
+  </div>
+<script>
+window.onload = () => {
+  const savedCode = localStorage.getItem('wyckoff_code');
+  if (savedCode) document.getElementById('code').value = savedCode;
+};
+async function runAnalysis() {
+  const symbol = document.getElementById('symbol').value.trim();
+  const days = parseInt(document.getElementById('days').value);
+  const question = document.getElementById('question').value.trim();
+  const code = document.getElementById('code').value.trim();
+  const btn = document.getElementById('btn');
+  const resDiv = document.getElementById('result');
+  const contentDiv = document.getElementById('content');
+  const metaDiv = document.getElementById('meta');
+
+  if (!symbol) return alert('请输入股票代码');
+  if (code) localStorage.setItem('wyckoff_code', code);
+
+  btn.disabled = true;
+  btn.innerText = '拉取行情与推演中 (约10秒)...';
+  resDiv.style.display = 'block';
+  metaDiv.innerText = '正在连接云端数据源并计算量比与均线...';
+  contentDiv.innerHTML = '';
+
+  try {
+    const resp = await fetch('/api/analyze', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, days, question, code })
+    });
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || '请求失败');
+    metaDiv.innerText = `标的：${data.symbol} ｜ 数据源：${data.data_source} ｜ 模型：GLM-4-Flash ｜ 分析周期：近 ${days} 个交易日`;
+    contentDiv.innerHTML = marked.parse(data.analysis);
+  } catch (e) {
+    metaDiv.innerText = '分析出错';
+    contentDiv.innerHTML = `<p style="color:#f87171;">错误详情：${e.message}</p>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerText = '开始威科夫研判';
+  }
+}
+</script>
+</body>
+</html>"""
