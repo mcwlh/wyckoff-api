@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (V4.9.0 实时增强版)", version="4.9.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (V4.9.1 实时增强版)", version="4.9.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,9 +38,10 @@ def get_dynamic_cache_ttl() -> int:
         return 30
     return 180
 
-@app.get("/health")
+# 同时放行 GET 和 HEAD 请求，彻底兼容 UptimeRobot 免费版监控心跳
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "4.9.0"}
+    return {"status": "ok", "version": "4.9.1"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -165,7 +166,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
     cols = resp["data"]["fields"]
     df = pd.DataFrame(resp["data"]["items"], columns=cols)
-    df["vol"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0  # Tushare vol 为手，转为股
+    df["vol"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0
     return df.sort_values("trade_date").reset_index(drop=True)
 
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str = "d") -> pd.DataFrame:
@@ -236,7 +237,6 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
             res_copy["data_source"] = cached_res["data_source"] + " · 极速缓存"
             return res_copy
 
-    # 先拉取腾讯/新浪实时行情快照（既能拿中文简称，又能用于日线盘中/盘后空窗补全）
     rt_quote = fetch_realtime_quote(ts_code, sina_code)
     stock_name = get_stock_name(ts_code, bs_code, rt_quote)
     display_title = f"{ts_code} {stock_name}".strip()
@@ -262,7 +262,6 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
             except Exception as e2:
                 raise HTTPException(status_code=502, detail=f"行情获取失败: {str(e2)}")
 
-        # 若实时行情日期晚于历史底库最后一条日期，自动拼接今日实时K线
         if rt_quote and not df.empty:
             last_hist_date = str(df.iloc[-1]["trade_date"]).strip()
             rt_date = str(rt_quote["trade_date"]).strip()
@@ -289,7 +288,6 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"分钟级行情获取失败: {str(e2)}")
 
-    # 基于拼接后的完整序列动态重算均线、量比、OBV
     df["ma20"] = df["close"].rolling(20).mean().round(2)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
     df["vol_ma5"] = df["vol"].rolling(5).mean()
