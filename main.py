@@ -4,11 +4,12 @@ import pandas as pd
 import baostock as bs
 from datetime import datetime, timedelta
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 
-app = FastAPI(title="A股威科夫量价数据云端接口", version="1.0.0")
+app = FastAPI(title="A股威科夫操盘法云端分析终端", version="2.1.0")
 
-# 允许跨域，方便 LobeChat / LibreChat 等云端前端直接调用
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -17,9 +18,10 @@ app.add_middleware(
 )
 
 TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+ACCESS_CODE = os.getenv("ACCESS_CODE", "")  # 可选：设置后前端需输入密码才可调用
 
 def normalize_code(symbol: str):
-    """将 6 位数字代码标准化为 Tushare 和 Baostock 格式"""
     code = symbol.strip().upper().split(".")[0]
     if code.startswith(("60", "68")):
         return f"{code}.SH", f"sh.{code}"
@@ -42,11 +44,9 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
     resp = requests.post(url, json=payload, timeout=10).json()
     if resp.get("code") != 0 or not resp.get("data", {}).get("items"):
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
-    
     cols = resp["data"]["fields"]
     df = pd.DataFrame(resp["data"]["items"], columns=cols)
-    df = df.sort_values("trade_date").reset_index(drop=True)
-    return df
+    return df.sort_values("trade_date").reset_index(drop=True)
 
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     s_fmt = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
@@ -59,7 +59,7 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str) -> pd.Data
             bs_code,
             "date,open,high,low,close,volume,amount,pctChg",
             start_date=s_fmt, end_date=e_fmt,
-            frequency="d", adjustflag="2" # 2为前复权
+            frequency="d", adjustflag="2"
         )
         data_list = []
         while (rs.error_code == '0') & rs.next():
@@ -70,49 +70,21 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str) -> pd.Data
         df["trade_date"] = df["trade_date"].str.replace("-", "")
         for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
+        # 剔除停牌或成交量为0的无效交易日
+        df = df[df["vol"] > 0].reset_index(drop=True)
+        for col in ["open", "high", "low", "close", "pct_chg"]:
+            df[col] = df[col].round(2)
         return df
     finally:
         bs.logout()
 
 @app.get("/api/wyckoff_data")
 def get_wyckoff_data(symbol: str, days: int = 120):
-    """
-    获取指定A股近N个交易日的量价数据（含MA20、MA50及5日量比），专用于威科夫分析
-    """
     try:
         ts_code, bs_code = normalize_code(symbol)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     end_dt = datetime.now()
-    # 多取 80 个自然日以保证剔除节假日后仍能准确计算 MA50
     start_dt = end_dt - timedelta(days=int(days * 1.6) + 80)
-    s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
-
-    source = "Tushare Pro"
-    try:
-        df = fetch_from_tushare(ts_code, s_str, e_str)
-    except Exception:
-        source = "Baostock"
-        try:
-            df = fetch_from_baostock(bs_code, s_str, e_str)
-        except Exception as e2:
-            raise HTTPException(status_code=502, detail=f"双数据源均获取失败: {str(e2)}")
-
-    # 计算威科夫分析所需的均线与量能异动倍数
-    df["ma20"] = df["close"].rolling(20).mean().round(2)
-    df["ma50"] = df["close"].rolling(50).mean().round(2)
-    df["vol_ma5"] = df["vol"].rolling(5).mean()
-    df["vol_ratio"] = (df["vol"] / df["vol_ma5"]).round(2)
-
-    # 截取用户请求的最近 N 根 K 线并转为紧凑的 CSV 文本（极大节省 LLM Token）
-    df_recent = df.tail(days).copy()
-    cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "ma20", "ma50"]
-    csv_data = df_recent[cols_out].to_csv(index=False)
-
-    return {
-        "symbol": ts_code,
-        "data_source": source,
-        "bars_count": len(df_recent),
-        "ohlcv_csv": csv_data
-    }
+    s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m
