@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (双端适配旗舰版)", version="4.7.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (V4.8.0)", version="4.8.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,7 +30,7 @@ CACHE_TTL_SECONDS = 180
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.7.0"}
+    return {"status": "ok", "version": "4.8.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -216,7 +216,7 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
     MARKET_CACHE[cache_key] = (now_ts, result)
     return result
 
-def call_zhipu(messages: List[Dict[str, str]]) -> str:
+def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2200) -> str:
     if not ZHIPU_API_KEY:
         raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 ZHIPU_API_KEY")
     zhipu_url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
@@ -228,7 +228,7 @@ def call_zhipu(messages: List[Dict[str, str]]) -> str:
         "model": "glm-4-flash",
         "messages": messages,
         "temperature": 0.25,
-        "max_tokens": 2200
+        "max_tokens": max_tokens
     }
     resp = requests.post(zhipu_url, headers=headers, json=payload, timeout=58)
     if resp.status_code != 200:
@@ -239,7 +239,14 @@ def call_zhipu(messages: List[Dict[str, str]]) -> str:
     except (KeyError, IndexError):
         raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
-DUAL_OUTPUT_SPEC = """
+ACTION_CARD_SPEC = """
+【大白话交易参考卡】（严格锚定最新K线）：
+- **真假突破定性**：【真突破可跟 / 假突破诱多陷阱 / 突破前蓄势观望 / 破位走弱】四选一 + 一句话理由
+- **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
+- **买点触发条件**：跌到 **XX.XX元** 企稳缩量可低吸，或放量突破 **XX.XX元**（量比 > 1.3）确认真突破再进
+- **硬止损与目标位**：收盘跌破 **XX.XX元** 无条件止损离场；往上第一目标先看 **XX.XX元**"""
+
+DUAL_OUTPUT_SPEC = f"""
 【严格双段输出格式要求】
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
@@ -248,11 +255,7 @@ DUAL_OUTPUT_SPEC = """
 - 包含：
   1. **一句话核心结论**：当前主力意图、是真突破还是假动作、散户该怎么应对。
   2. **四维核心要点速览**：用 4 条简短大白话概括主力动作（威科夫）、资金是否跟上（OBV背离与否）、高低点趋势（道氏）、波浪动力位置。
-  3. **【大白话交易参考卡】**（严格锚定最新K线）：
-     - **真假突破定性**：【真突破可跟 / 假突破诱多陷阱 / 突破前蓄势观望 / 破位走弱】四选一 + 一句话理由
-     - **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
-     - **买点触发条件**：跌到 **XX.XX元** 企稳缩量可低吸，或放量突破 **XX.XX元**（量比 > 1.3）确认真突破再进
-     - **硬止损与目标位**：收盘跌破 **XX.XX元** 无条件止损离场；往上第一目标先看 **XX.XX元**
+  3. {ACTION_CARD_SPEC}
 
 ===PRO_DETAIL===
 
@@ -294,7 +297,7 @@ def analyze_stock(req: AnalyzeReq):
         {"role": "system", "content": "你是一位兼顾通俗直白表达与专业量化盘口拆解的A股实战操盘专家，严格遵守 `===PRO_DETAIL===` 双段输出格式。"},
         {"role": "user", "content": init_prompt}
     ]
-    result_text = call_zhipu(messages)
+    result_text = call_zhipu(messages, max_tokens=2200)
     elapsed = round(time.time() - t0, 1)
 
     return {
@@ -330,20 +333,20 @@ def chat_followup(req: ChatReq):
         latest_snippet = (
             f"\n\n【同步最新15根{fresh_data['freq_label']} ({fresh_data['display_title']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
-            f"请继续严格使用 `===PRO_DETAIL===` 分隔输出：前半部分用大白话直接回答追问并更新【大白话交易参考卡】；后半部分给出专业四维与最新逐K线量价依据。"
+            f"【追问回答铁律】本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话直接回答用户问题，给出明确买卖价位，并在末尾更新紧凑的{ACTION_CARD_SPEC}"
         )
     except Exception:
-        latest_snippet = "\n\n（注：基于历史上下文最新K线推演，请继续严格使用 `===PRO_DETAIL===` 输出大白话交易参考卡与专业逐K线分析。）"
+        latest_snippet = f"\n\n（注：基于历史上下文最新K线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并在末尾更新{ACTION_CARD_SPEC}）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是一位兼顾通俗直白表达与专业盘口拆解的A股实战操盘专家，回答追问时必须严格用 `===PRO_DETAIL===` 分隔【大白话答复+交易卡】与【专业四维与逐K线深度依据】。"}
+        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答和明确的买卖止损价位卡。"}
     ] + patched_messages
 
-    reply = call_zhipu(full_messages)
+    reply = call_zhipu(full_messages, max_tokens=1100)
     elapsed = round(time.time() - t0, 1)
     return {"reply": reply, "elapsed_sec": elapsed}
 
@@ -371,10 +374,17 @@ def index_page():
   button:disabled { background: #475569; cursor: not-allowed; opacity: 0.8; }
   .btn-sec { background: #334155; font-weight: normal; font-size: 0.85rem; min-height: 36px; padding: 6px 12px; }
   .btn-sec:hover { background: #475569; }
+  .btn-guide { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-weight: bold; font-size: 0.85rem; min-height: 36px; padding: 6px 12px; }
+  .btn-guide:hover { background: #1d4ed8; color: #fff; }
   .btn-danger { background: #7f1d1d; font-weight: normal; font-size: 0.85rem; min-height: 36px; padding: 6px 12px; }
   .btn-danger:hover { background: #991b1b; }
   .history-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 8px; border-top: 1px dashed #334155; margin-top: 8px; }
   .history-bar select { flex: 1; min-width: 180px; font-size: 16px; min-height: 38px; padding: 6px 8px; background: #0f172a; }
+  .guide-drawer { display: none; margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px solid #2563eb; border-radius: 8px; font-size: 0.88rem; line-height: 1.52; }
+  .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-top: 6px; }
+  .guide-item { background: #1e293b; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #38bdf8; }
+  .guide-item strong { color: #fbbf44; display: block; margin-bottom: 2px; font-size: 0.9rem; }
+  .guide-item span { color: #cbd5e1; font-size: 0.84rem; }
   .meta { font-size: 0.82rem; color: #94a3b8; margin-bottom: 10px; border-bottom: 1px solid #334155; padding-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
   .progress-box { background: #1e293b; border: 1px solid #0284c7; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: none; }
   .progress-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.88rem; color: #38bdf8; margin-bottom: 6px; font-weight: bold; }
@@ -407,7 +417,7 @@ def index_page():
 <body>
   <h1>
     <span>📈 A股四维量价与真假突破研判终端</span>
-    <span class="badge">电脑/手机双端适配 · 大白话卡 + 专业逐日分析</span>
+    <span class="badge">大白话买卖卡 · 首轮专业逐日 · 追问极速直答</span>
   </h1>
   <div class="card">
     <div class="row">
@@ -435,12 +445,43 @@ def index_page():
     <input id="question" type="text" style="width: 100%;" placeholder="可选：补充关注点（如：成本1480被套怎么办？或昨日放量突破能追吗？）">
     
     <div class="history-bar">
-      <span style="font-size:0.84rem; color:#94a3b8;">📂 本地档案：</span>
+      <span style="font-size:0.84rem; color:#94a3b8;">📂 档案：</span>
       <select id="history-select" onchange="loadSelectedHistory()">
         <option value="">-- 暂无保存的研判记录 --</option>
       </select>
+      <button class="btn-guide" id="guide-btn" onclick="toggleGuideDrawer()">📖 指标用法速查</button>
       <button class="btn-sec" onclick="exportMarkdown()">导出MD</button>
-      <button class="btn-danger" onclick="deleteCurrentHistory()">删除此条</button>
+      <button class="btn-danger" onclick="deleteCurrentHistory()">删除</button>
+    </div>
+
+    <!-- 可展开的四维指标大白话速查抽屉 -->
+    <div id="guide-drawer" class="guide-drawer">
+      <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center;">
+        <span>💡 四维量价指标大白话用法速查（看懂主力真假动作）</span>
+        <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">核心口诀：价涨量增才算数，背离放量要小心</span>
+      </div>
+      <div class="guide-grid">
+        <div class="guide-item">
+          <strong>1. 威科夫量价（抓主力意图）</strong>
+          <span>看成交量和K线实体是否匹配。<b>真突破</b>必须放量长阳站稳；如果<b>成交量暴增但股价不涨（放量滞涨/长上影）</b>，往往是主力借机派发出货；<b>缩量回踩不破前低</b>则是主力洗盘。</span>
+        </div>
+        <div class="guide-item">
+          <strong>2. OBV 能量潮（验资金真伪）</strong>
+          <span>把上涨日成交量累加、下跌日减去，反映真金白银流向。<b>OBV 同步创新高</b>说明资金真流入；若<b>股价创新高但 OBV 没创新高（顶背离）</b>，说明是虚拉诱多，极易假突破回落。</span>
+        </div>
+        <div class="guide-item">
+          <strong>3. 道氏结构（辨多空趋势）</strong>
+          <span>只看波段高低点排列。<b>高点越来越高、低点也越来越高</b>就是多头趋势（回踩前高不破可低吸）；一旦<b>有效跌破前一个波段低点</b>，上升结构破坏，必须果断止损。</span>
+        </div>
+        <div class="guide-item">
+          <strong>4. 波浪理论（判动力阶段）</strong>
+          <span>区分行情走到第几步：<b>3浪主升浪</b>力度最强、突破最可靠；<b>5浪末端</b>往往伴随量价背离，追高风险大；下跌途中的反弹多为 <b>B浪诱多</b>，只宜短线高抛不宜恋战。</span>
+        </div>
+        <div class="guide-item">
+          <strong>5. 量比与均线（卡买卖节奏）</strong>
+          <span><b>量比 &gt; 1.3～1.5</b> 代表当天资金明显活跃，突破才有效；<b>MA20（20日线）</b>是短线强弱生命线，线上回踩企稳看多，跌破且3天收不回来则转弱。</span>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -478,6 +519,14 @@ let currentFreq = "d";
 let currentRecordId = null;
 let timerInterval = null;
 let proPanelCounter = 0;
+
+function toggleGuideDrawer() {
+  const drawer = document.getElementById('guide-drawer');
+  const btn = document.getElementById('guide-btn');
+  const isHidden = drawer.style.display === 'none' || drawer.style.display === '';
+  drawer.style.display = isHidden ? 'block' : 'none';
+  btn.innerText = isHidden ? '🔼 收起指标速查' : '📖 指标用法速查';
+}
 
 function startTimer(isFollowup = false) {
   stopTimer();
@@ -841,7 +890,7 @@ async function sendFollowup() {
       upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, existing.dataSource, existing.latestDate, existing.latestClose, chatHistory);
     }
 
-    appendMessage('assistant', data.reply, true, `本轮同步最新K线推演耗时 ${data.elapsed_sec}s`);
+    appendMessage('assistant', data.reply, true, `本轮同步最新K线极速推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
     chatHistory.pop();
