@@ -87,7 +87,7 @@ def get_wyckoff_data(symbol: str, days: int = 120):
 
     end_dt = datetime.now()
     start_dt = end_dt - timedelta(days=int(days * 1.6) + 80)
-    s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m
+    s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
 source = "Tushare Pro"
     try:
         df = fetch_from_tushare(ts_code, s_str, e_str)
