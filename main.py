@@ -8,7 +8,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股威科夫操盘法云端分析终端", version="2.1.0")
+app = FastAPI(title="A股威科夫操盘法云端分析终端", version="2.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -18,7 +18,7 @@ app.add_middleware(
 )
 
 TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
+ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 def normalize_code(symbol: str):
@@ -124,8 +124,8 @@ class AnalyzeReq(BaseModel):
 def analyze_stock(req: AnalyzeReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
-    if not GEMINI_API_KEY:
-        raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 GEMINI_API_KEY")
+    if not ZHIPU_API_KEY:
+        raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 ZHIPU_API_KEY")
     
     data = get_wyckoff_data(req.symbol, req.days)
     prompt = f"""你是一位精通威科夫操盘法（Wyckoff Method）的A股量价分析专家。
@@ -141,20 +141,28 @@ def analyze_stock(req: AnalyzeReq):
 3. **努力与结果（量价背离）验证**：结合 vol_ratio（量比）与当日涨跌幅及上下影线，排查“放量滞涨”或“无量测试”。
 4. **关键支撑/阻力边界与操作策略**：给出明确的观察边界（如 Spring 确认后的回踩低点、或区间上沿突破位）及风控止损参考。"""
 
-    gemini_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={GEMINI_API_KEY}"
-    resp = requests.post(
-        gemini_url,
-        json={"contents": [{"parts": [{"text": prompt}]}]},
-        timeout=60
-    )
+    zhipu_url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {ZHIPU_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": "glm-4-flash",
+        "messages": [
+            {"role": "system", "content": "你是一位严谨、实战派的A股威科夫操盘法量价分析专家，擅长通过量价关系与结构边界拆解主力行为。"},
+            {"role": "user", "content": prompt}
+        ],
+        "temperature": 0.3
+    }
+    resp = requests.post(zhipu_url, headers=headers, json=payload, timeout=60)
     if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"Gemini API 调用失败 ({resp.status_code}): {resp.text}")
+        raise HTTPException(status_code=502, detail=f"智谱 API 调用失败 ({resp.status_code}): {resp.text}")
     
     resp_json = resp.json()
     try:
-        result_text = resp_json["candidates"][0]["content"]["parts"][0]["text"]
+        result_text = resp_json["choices"][0]["message"]["content"]
     except (KeyError, IndexError):
-        raise HTTPException(status_code=502, detail=f"Gemini 返回内容异常: {resp_json}")
+        raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
     return {
         "symbol": data["symbol"],
@@ -175,79 +183,4 @@ def index_page():
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 860px; margin: 0 auto; padding: 24px 16px; line-height: 1.6; }
   h1 { color: #38bdf8; font-size: 1.5rem; margin-bottom: 20px; }
   .card { background: #1e293b; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 20px; }
-  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
-  input, select, button { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 1rem; }
-  input { flex: 1; min-width: 130px; }
-  button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; }
-  button:hover { background: #0369a1; }
-  button:disabled { background: #475569; cursor: not-allowed; }
-  #result { background: #1e293b; padding: 24px; border-radius: 12px; display: none; }
-  #result h2, #result h3 { color: #7dd3fc; margin-top: 1.2em; }
-  #result strong { color: #fbbf44; }
-  .meta { font-size: 0.85rem; color: #94a3b8; margin-bottom: 16px; border-bottom: 1px solid #334155; padding-bottom: 8px; }
-</style>
-</head>
-<body>
-  <h1>📈 A股威科夫操盘法云端分析终端</h1>
-  <div class="card">
-    <div class="row">
-      <input id="symbol" type="text" placeholder="股票代码 (如 600519)" value="600519">
-      <select id="days">
-        <option value="60">近 60 交易日 (短线波段)</option>
-        <option value="120" selected>近 120 交易日 (标准周期)</option>
-        <option value="250">近 250 交易日 (大周期背景)</option>
-      </select>
-      <input id="code" type="password" placeholder="访问密码 (若未设可留空)">
-      <button id="btn" onclick="runAnalysis()">开始威科夫研判</button>
-    </div>
-    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充特定问题（例如：近期缩量回踩是否为Spring？或当前是否处于派发阶段？）">
-  </div>
-  <div id="result">
-    <div class="meta" id="meta"></div>
-    <div id="content"></div>
-  </div>
-<script>
-window.onload = () => {
-  const savedCode = localStorage.getItem('wyckoff_code');
-  if (savedCode) document.getElementById('code').value = savedCode;
-};
-async function runAnalysis() {
-  const symbol = document.getElementById('symbol').value.trim();
-  const days = parseInt(document.getElementById('days').value);
-  const question = document.getElementById('question').value.trim();
-  const code = document.getElementById('code').value.trim();
-  const btn = document.getElementById('btn');
-  const resDiv = document.getElementById('result');
-  const contentDiv = document.getElementById('content');
-  const metaDiv = document.getElementById('meta');
-
-  if (!symbol) return alert('请输入股票代码');
-  if (code) localStorage.setItem('wyckoff_code', code);
-
-  btn.disabled = true;
-  btn.innerText = '拉取行情与推演中 (约15秒)...';
-  resDiv.style.display = 'block';
-  metaDiv.innerText = '正在连接云端数据源并计算量比与均线...';
-  contentDiv.innerHTML = '';
-
-  try {
-    const resp = await fetch('/api/analyze', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol, days, question, code })
-    });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || '请求失败');
-    metaDiv.innerText = `标的：${data.symbol} ｜ 数据源：${data.data_source} ｜ 分析周期：近 ${days} 个交易日`;
-    contentDiv.innerHTML = marked.parse(data.analysis);
-  } catch (e) {
-    metaDiv.innerText = '分析出错';
-    contentDiv.innerHTML = `<p style="color:#f87171;">错误详情：${e.message}</p>`;
-  } finally {
-    btn.disabled = false;
-    btn.innerText = '开始威科夫研判';
-  }
-}
-</script>
-</body>
-</html>"""
+  .row { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom:
