@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (大白话+专业逐日双轨版)", version="4.6.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (双端适配旗舰版)", version="4.7.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -30,7 +30,7 @@ CACHE_TTL_SECONDS = 180
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.6.0"}
+    return {"status": "ok", "version": "4.7.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -353,58 +353,65 @@ def index_page():
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <title>A股四维量价与真假突破研判终端</title>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 920px; margin: 0 auto; padding: 14px 14px 86px; line-height: 1.48; font-size: 0.94rem; }
-  h1 { color: #38bdf8; font-size: 1.25rem; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
-  .badge { font-size: 0.75rem; background: #1e3a8a; color: #93c5fd; padding: 2px 8px; border-radius: 999px; font-weight: normal; }
-  .card { background: #1e293b; padding: 14px 16px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 920px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 15px; }
+  h1 { color: #38bdf8; font-size: 1.18rem; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+  .badge { font-size: 0.74rem; background: #1e3a8a; color: #93c5fd; padding: 2px 8px; border-radius: 999px; font-weight: normal; }
+  .card { background: #1e293b; padding: 12px 14px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
   .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-  input, select, button { padding: 8px 12px; border-radius: 7px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 0.9rem; }
+  input, select, button { min-height: 42px; padding: 8px 12px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; touch-action: manipulation; }
   input { flex: 1; min-width: 110px; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; white-space: nowrap; }
   button:hover { background: #0369a1; }
   button:disabled { background: #475569; cursor: not-allowed; opacity: 0.8; }
-  .btn-sec { background: #334155; font-weight: normal; font-size: 0.82rem; padding: 5px 10px; }
+  .btn-sec { background: #334155; font-weight: normal; font-size: 0.85rem; min-height: 36px; padding: 6px 12px; }
   .btn-sec:hover { background: #475569; }
-  .btn-danger { background: #7f1d1d; font-weight: normal; font-size: 0.82rem; padding: 5px 10px; }
+  .btn-danger { background: #7f1d1d; font-weight: normal; font-size: 0.85rem; min-height: 36px; padding: 6px 12px; }
   .btn-danger:hover { background: #991b1b; }
-  .history-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding-top: 8px; border-top: 1px dashed #334155; margin-top: 8px; }
-  .history-bar select { flex: 1; min-width: 210px; font-size: 0.84rem; padding: 6px 8px; background: #0f172a; }
+  .history-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 8px; border-top: 1px dashed #334155; margin-top: 8px; }
+  .history-bar select { flex: 1; min-width: 180px; font-size: 16px; min-height: 38px; padding: 6px 8px; background: #0f172a; }
   .meta { font-size: 0.82rem; color: #94a3b8; margin-bottom: 10px; border-bottom: 1px solid #334155; padding-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
   .progress-box { background: #1e293b; border: 1px solid #0284c7; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: none; }
   .progress-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.88rem; color: #38bdf8; margin-bottom: 6px; font-weight: bold; }
   .progress-track { width: 100%; height: 5px; background: #0f172a; border-radius: 999px; overflow: hidden; }
   .progress-fill { height: 100%; width: 5%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.4s ease; }
   .progress-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 4px; }
-  .msg-box { margin-bottom: 12px; padding: 12px 15px; border-radius: 10px; }
+  .msg-box { margin-bottom: 12px; padding: 12px 14px; border-radius: 10px; }
   .msg-ai { background: #1e293b; border-left: 3px solid #38bdf8; }
-  .msg-user { background: #172554; border-right: 3px solid #60a5fa; margin-left: 32px; }
-  .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding-bottom: 5px; border-bottom: 1px dashed #334155; }
-  .msg-role { font-size: 0.78rem; color: #94a3b8; font-weight: bold; }
-  .pro-toggle-btn { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-size: 0.78rem; padding: 3px 10px; border-radius: 6px; font-weight: bold; cursor: pointer; }
+  .msg-user { background: #172554; border-right: 3px solid #60a5fa; margin-left: 20px; }
+  .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px dashed #334155; }
+  .msg-role { font-size: 0.8rem; color: #94a3b8; font-weight: bold; }
+  .pro-toggle-btn { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-size: 0.82rem; min-height: 36px; padding: 6px 12px; border-radius: 6px; font-weight: bold; cursor: pointer; }
   .pro-toggle-btn:hover { background: #1d4ed8; color: #ffffff; }
   .pro-panel { display: none; margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; }
-  .pro-panel-title { font-size: 0.8rem; color: #fbbf44; font-weight: bold; margin-bottom: 6px; }
-  .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 0.98rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
+  .pro-panel-title { font-size: 0.82rem; color: #fbbf44; font-weight: bold; margin-bottom: 6px; }
+  .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 1.0rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
   .msg-body h2:first-child, .msg-body h3:first-child { margin-top: 2px; }
   .msg-body p { margin: 4px 0; }
   .msg-body strong { color: #fbbf44; }
   .msg-body ul, .msg-body ol { padding-left: 18px; margin: 3px 0; }
-  .msg-body li { margin-bottom: 2px; }
-  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 9px 14px; z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
+  .msg-body li { margin-bottom: 3px; }
+  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
   #chat-inner { max-width: 920px; margin: 0 auto; display: flex; gap: 8px; }
+  @media (max-width: 600px) {
+    #btn { width: 100%; }
+    #timeframe { width: 100%; }
+  }
 </style>
 </head>
 <body>
   <h1>
     <span>📈 A股四维量价与真假突破研判终端</span>
-    <span class="badge">大白话交易卡 + 可展开专业逐日拆解</span>
+    <span class="badge">电脑/手机双端适配 · 大白话卡 + 专业逐日分析</span>
   </h1>
   <div class="card">
     <div class="row">
-      <input id="symbol" type="text" placeholder="股票代码 (如 600519)" value="600519">
+      <input id="symbol" type="text" inputmode="numeric" placeholder="股票代码 (如 600519)" value="600519">
       <select id="timeframe">
         <optgroup label="── 短线微观日线 ──">
           <option value="d:3">近 3 交易日 (超短试盘/异动)</option>
@@ -425,10 +432,10 @@ def index_page():
       <input id="code" type="password" placeholder="访问密码 (若未设可留空)">
       <button id="btn" onclick="startAnalysis()">开始四维研判</button>
     </div>
-    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充关注点（如：成本1480被套怎么办？或昨日放量突破能追吗？）">
+    <input id="question" type="text" style="width: 100%;" placeholder="可选：补充关注点（如：成本1480被套怎么办？或昨日放量突破能追吗？）">
     
     <div class="history-bar">
-      <span style="font-size:0.82rem; color:#94a3b8;">📂 本地档案：</span>
+      <span style="font-size:0.84rem; color:#94a3b8;">📂 本地档案：</span>
       <select id="history-select" onchange="loadSelectedHistory()">
         <option value="">-- 暂无保存的研判记录 --</option>
       </select>
@@ -457,8 +464,8 @@ def index_page():
 
   <div id="chat-bar">
     <div id="chat-inner">
-      <input id="followup-input" type="text" disabled placeholder="请先点击上方「开始四维研判」或载入历史档案，即可在此继续追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
-      <button id="send-btn" disabled onclick="sendFollowup()">同步K线并追问</button>
+      <input id="followup-input" type="text" disabled placeholder="先点上方「开始四维研判」或载入档案，即可多轮追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
+      <button id="send-btn" disabled onclick="sendFollowup()">同步追问</button>
     </div>
   </div>
 
@@ -492,7 +499,7 @@ function startTimer(isFollowup = false) {
     const numSec = parseFloat(sec);
 
     if (isFollowup) {
-      sendBtn.innerText = `推演中 (${sec}s)...`;
+      sendBtn.innerText = `推演(${sec}s)`;
       return;
     }
 
@@ -502,14 +509,14 @@ function startTimer(isFollowup = false) {
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在同步最新开高低收、5日量比、OBV_MA10 与 MA20/MA50...';
     } else if (numSec <= 14.0) {
-      pStage.innerText = '🧠 阶段 2/3：同步生成【大白话交易卡】与【专业逐日拆解】...';
+      pStage.innerText = '🧠 阶段 2/3：生成【大白话交易卡】与【专业逐日拆解】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
       pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
       pSub.innerText = '正在交叉验证威科夫、OBV、道氏与波浪信号...';
     } else {
       const remain = Math.max(0, (50 - numSec)).toFixed(0);
       pStage.innerText = '⚡ 阶段 3/3：云端实例冷启动唤醒中（15分钟未用会自动休眠）...';
-      pTimer.innerText = `已耗时 ${sec}s ｜ 唤醒倒计时约 ${remain}s`;
+      pTimer.innerText = `已耗时 ${sec}s ｜ 唤醒约剩 ${remain}s`;
       pFill.style.width = Math.min(96, 84 + (numSec - 14) * 0.35) + '%';
       pSub.innerText = '容器唤醒后将自动输出结果，请稍候...';
     }
@@ -554,7 +561,7 @@ function toggleProPanel(panelId, btnEl) {
   if (!panel) return;
   const isHidden = panel.style.display === 'none' || panel.style.display === '';
   panel.style.display = isHidden ? 'block' : 'none';
-  btnEl.innerText = isHidden ? '🔼 收起专业逐日深度分析' : '📊 点开查看专业四维+逐日分析';
+  btnEl.innerText = isHidden ? '🔼 收起专业逐日分析' : '📊 点开查看专业四维+逐日分析';
 }
 
 function setChatEnabled(enabled) {
@@ -563,8 +570,8 @@ function setChatEnabled(enabled) {
   input.disabled = !enabled;
   sendBtn.disabled = !enabled;
   input.placeholder = enabled
-    ? '已激活多轮模式！继续追问（如：我成本XX元怎么操作？明日低吸点位在哪？）...'
-    : '请先点击上方「开始四维研判」或载入历史档案，即可在此继续追问...';
+    ? '输入追问（如：成本XX元怎么操作？明日低吸点位在哪？）...'
+    : '先点上方「开始四维研判」或载入档案，即可多轮追问...';
 }
 
 window.onload = () => {
@@ -594,7 +601,7 @@ function renderHistoryDropdown() {
     sel.innerHTML = '<option value="">-- 暂无保存的研判记录 --</option>';
     return;
   }
-  sel.innerHTML = '<option value="">-- 选择历史记录恢复对话 (' + records.length + '条) --</option>' +
+  sel.innerHTML = '<option value="">-- 历史记录恢复 (' + records.length + '条) --</option>' +
     records.map(r => {
       const selected = r.id === currentRecordId ? 'selected' : '';
       const turnCount = Math.floor(r.messages.length / 2);
@@ -652,7 +659,7 @@ function loadSelectedHistory() {
   const stream = document.getElementById('chat-stream');
 
   statusBar.style.display = 'flex';
-  metaText.innerText = `历史档案：${currentDisplayTitle} ｜ 基准K线：${rec.latestDate} (收 ${rec.latestClose}) ｜ 追问自动同步最新行情`;
+  metaText.innerText = `档案：${currentDisplayTitle} ｜ 基准：${rec.latestDate} (收 ${rec.latestClose})`;
   stream.innerHTML = '';
 
   for (let i = 1; i < chatHistory.length; i++) {
@@ -780,7 +787,7 @@ async function startAnalysis() {
     currentDisplayTitle = data.display_title || data.symbol;
     currentFreq = data.freq;
     statusBar.style.display = 'flex';
-    metaText.innerText = `标的：${currentDisplayTitle} ｜ 级别：${data.freq_label} ｜ 最新：${data.latest_date} (收 ${data.latest_close}) ｜ 耗时 ${data.elapsed_sec}s`;
+    metaText.innerText = `标的：${currentDisplayTitle} ｜ ${data.freq_label} ｜ 最新：${data.latest_date} (收 ${data.latest_close}) ｜ ${data.elapsed_sec}s`;
     chatHistory = [
       { role: 'user', content: data.init_prompt },
       { role: 'assistant', content: data.analysis }
@@ -842,7 +849,7 @@ async function sendFollowup() {
   } finally {
     input.disabled = false;
     sendBtn.disabled = false;
-    sendBtn.innerText = '同步K线并追问';
+    sendBtn.innerText = '同步追问';
     input.focus();
   }
 }
