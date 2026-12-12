@@ -1,6 +1,7 @@
 import os
 import requests
 import pandas as pd
+import numpy as np
 import baostock as bs
 from datetime import datetime, timedelta
 from typing import List, Dict
@@ -9,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股威科夫操盘法云端分析终端 (多轮实时K线版)", version="3.1.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端", version="4.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -99,13 +100,20 @@ def get_wyckoff_data(symbol: str, days: int = 120):
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"双数据源均获取失败: {str(e2)}")
 
+    # 基础均线与量比
     df["ma20"] = df["close"].rolling(20).mean().round(2)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
     df["vol_ma5"] = df["vol"].rolling(5).mean()
     df["vol_ratio"] = (df["vol"] / df["vol_ma5"]).round(2)
 
+    # 计算 OBV 能量潮（按万手归一化，便于模型精确对比高低点与背离）
+    price_diff = df["close"].diff().fillna(0)
+    direction = np.where(price_diff > 0, 1, np.where(price_diff < 0, -1, 0))
+    df["obv"] = ((direction * df["vol"]).cumsum() / 10000.0).round(2)
+    df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
+
     df_recent = df.tail(days).copy()
-    cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "ma20", "ma50"]
+    cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "obv", "obv_ma10", "ma20", "ma50"]
     csv_data = df_recent[cols_out].to_csv(index=False)
     latest_bar = df_recent.iloc[-1].to_dict()
 
@@ -140,11 +148,11 @@ def call_zhipu(messages: List[Dict[str, str]]) -> str:
         raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
 ACTION_RULE_PROMPT = """
-每次回答的最后，必须单独列出【最新K线实战操作建议】模块，严格锚定最新一根K线（日期、收盘价、量比）给出可执行的交易计划：
-- **当前动作定性**：观望 / 试探性低吸 / 突破跟随 / 减仓风控（四选一，简述核心量价依据）
-- **入场/加仓触发条件**：明确价格突破位或缩量回踩支撑区间，以及对应的成交量要求
-- **硬性止损边界**：跌破哪一具体价格（如 Spring 低点或关键支撑下沿）说明结构破坏必须离场
-- **上方阻力与目标位**：给出第一阻力测试位及盈亏比评估"""
+每次回答的最后，必须单独列出【最新K线实战操作建议】模块，严格锚定最新一根K线（日期、收盘价、量比、OBV状态）给出可执行的交易计划：
+- **真假突破最终定性**：真突破确立 / 假突破诱多（UTAD/B浪陷阱） / 突破前夜蓄势 / 破位下跌（四选一，给出核心依据）
+- **当前操作指令**：观望 / 突破回踩确认低吸 / 放量突破跟随 / 减仓止损（四选一）
+- **关键触发点位**：明确入场/加仓的精确价格阈值及量比（vol_ratio）要求
+- **硬性止损边界**：跌破哪一具体价格说明结构彻底破坏必须离场，并给出上方第一目标位"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
@@ -159,22 +167,23 @@ def analyze_stock(req: AnalyzeReq):
     
     data = get_wyckoff_data(req.symbol, req.days)
     lb = data["latest_bar"]
-    init_prompt = f"""你是一位精通威科夫操盘法（Wyckoff Method）的A股量价分析专家。
-以下是股票 {data['symbol']} 最近 {data['bars_count']} 个交易日的日线量价数据（CSV格式，含开高低收、涨跌幅pct_chg、成交量vol、5日量比vol_ratio、MA20、MA50）：
+    init_prompt = f"""你是一位精通**威科夫操盘法、OBV能量潮、道氏理论与艾略特波浪理论**的A股实战派量价结构专家。
+以下是股票 {data['symbol']} 最近 {data['bars_count']} 个交易日的日线量价与指标数据（CSV格式，含开高低收、涨跌幅pct_chg、成交量vol、5日量比vol_ratio、累计能量潮obv、OBV10日均线obv_ma10、MA20、MA50）：
 
 {data['ohlcv_csv']}
 
-最新一个交易日（{lb['trade_date']}）快照：开盘 {lb['open']}，最高 {lb['high']}，最低 {lb['low']}，收盘 {lb['close']}，涨跌幅 {lb['pct_chg']}%，量比 {lb['vol_ratio']}，MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户补充关注点：{req.question if req.question else '全面拆解当前威科夫阶段与最新K线买卖边界'}
+最新交易日（{lb['trade_date']}）快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），量比 {lb['vol_ratio']}，OBV={lb['obv']}（OBV_MA10={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
+用户补充关注点：{req.question if req.question else '全面拆解当前结构，并重点验证近期或当前关键边界的真假突破'}
 
-请严格按照威科夫体系输出结构化实战研判：
-1. **大周期趋势与阶段定性**：结合 MA20、MA50 的排列与斜率，判断当前处于吸筹（Accumulation）、拉升（Markup）、派发（Distribution）还是下跌（Markdown）阶段。
-2. **关键威科夫事件定位（务必标注具体日期与价格）**：识别区间内的恐慌抛售（SC）/抢购高潮（BC）、自动反弹/回落（AR）、二次测试（ST）、终极震仓（Spring）或上冲回落（UT/UTAD）、强势出现（SOS）或弱势出现（SOW）。
-3. **努力与结果（最新K线量价拆解）**：重点剖析最近 5 个交易日尤其是最新一日（{lb['trade_date']}）的量比与实体/上下影线形态，判断当前是供应枯竭还是需求衰竭。
+请严格按照以下**四维共振框架**输出深度实战研判（必须引用数据中的具体日期与价格）：
+1. **威科夫量价与事件定位**：判断当前处于吸筹、拉升、派发还是下跌阶段；精准定位 SC/BC、AR、ST、Spring（终极震仓）、UT/UTAD（上冲回落）及 SOS（强势出现）。重点评估突破位是否存在“努力无结果（放量滞涨/长上影）”或“缩量回踩确认（LPS）”。
+2. **OBV 能量潮验证（资金真实流向）**：对比股价波段高低点与 `obv` 及 `obv_ma10` 的同步性。若股价突破前高但 OBV 未同步突破前高（顶背离），直接警示假突破；若股价还在区间震荡但 OBV 已提前突破前期高点且站稳 `obv_ma10`，指出主力暗中吸筹迹象。
+3. **道氏理论趋势结构（高低点序列）**：梳理近期波段高点（Peak）与波段低点（Trough）的抬高/降低序列，判断主要趋势与次级折返；验证当前突破是否有效站稳前一波段高点（收盘价有效突破且回踩不破），还是仅盘中虚破的次级折返假动作。
+4. **波浪理论浪型推演（动力与位置）**：划分当前所处的波浪阶段，重点鉴别当前上涨/突破究竟是**第 3 浪主升推动浪**（伴随连续放量与均线发散的真突破），还是**第 5 浪末期衰竭**、**调整浪中的 B 浪反弹**或**终结倾斜三角形（楔形）假突破**。
 {ACTION_RULE_PROMPT}"""
 
     messages = [
-        {"role": "system", "content": "你是一位严谨、实战派的A股威科夫操盘法量价分析专家，擅长结合最新K线形态给出精确的价格与量能边界建议。"},
+        {"role": "system", "content": "你是一位严谨、实战派的A股技术分析专家，擅长融合威科夫操盘法、OBV能量潮、道氏理论与波浪理论交叉验证真假突破，所有结论必须锚定具体日期与价格。"},
         {"role": "user", "content": init_prompt}
     ]
     result_text = call_zhipu(messages)
@@ -198,25 +207,24 @@ def chat_followup(req: ChatReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     
-    # 每次多轮追问时，自动拉取最近 15 个交易日的最新 K 线切片，确保模型掌握最新行情
     latest_snippet = ""
     try:
         fresh_data = get_wyckoff_data(req.symbol, days=15)
         lb = fresh_data["latest_bar"]
         latest_snippet = (
-            f"\n\n【系统实时同步最新15日K线行情 ({fresh_data['symbol']}，最新交易日 {lb['trade_date']} 收盘 {lb['close']}，量比 {lb['vol_ratio']})】\n"
+            f"\n\n【系统实时同步最新15日K线与OBV行情 ({fresh_data['symbol']}，最新交易日 {lb['trade_date']} 收盘 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
-            f"请务必结合上述最新一根K线数据回答用户追问，并在文末更新【最新K线实战操作建议】。"
+            f"请务必结合上述最新一根K线与OBV数据，从威科夫+OBV+道氏+波浪四维视角回答用户追问，并在文末更新【最新K线实战操作建议】。"
         )
     except Exception:
-        latest_snippet = "\n\n（注：实时行情刷新略过，请基于历史上下文中的最新K线数据进行推演，并在文末给出具体点位操作建议。）"
+        latest_snippet = "\n\n（注：实时行情刷新略过，请基于历史上下文中的最新K线与OBV数据进行推演，并在文末给出具体点位操作建议。）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": f"你是一位严谨、实战派的A股威科夫操盘法量价分析专家。请严格基于提供的数据回答用户的追问，引用具体日期与价格，不编造数据。{ACTION_RULE_PROMPT}"}
+        {"role": "system", "content": f"你是一位严谨、实战派的A股技术分析专家，精通威科夫操盘法、OBV能量潮、道氏理论与波浪理论。请严格基于提供的数据回答用户追问，引用具体日期与价格，不编造数据。{ACTION_RULE_PROMPT}"}
     ] + patched_messages
 
     reply = call_zhipu(full_messages)
@@ -229,84 +237,219 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>A股威科夫操盘法多轮分析终端</title>
+<title>A股四维量价与真假突破研判终端</title>
 <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
 <style>
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 880px; margin: 0 auto; padding: 24px 16px 90px; line-height: 1.65; }
-  h1 { color: #38bdf8; font-size: 1.45rem; margin-bottom: 18px; }
-  .card { background: #1e293b; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 20px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 900px; margin: 0 auto; padding: 20px 16px 96px; line-height: 1.65; }
+  h1 { color: #38bdf8; font-size: 1.4rem; margin-bottom: 16px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+  .badge { font-size: 0.78rem; background: #1e3a8a; color: #93c5fd; padding: 3px 10px; border-radius: 999px; font-weight: normal; }
+  .card { background: #1e293b; padding: 18px 20px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 18px; }
   .row { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
   input, select, button { padding: 10px 14px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 0.95rem; }
-  input { flex: 1; min-width: 130px; }
+  input { flex: 1; min-width: 120px; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; white-space: nowrap; }
   button:hover { background: #0369a1; }
   button:disabled { background: #475569; cursor: not-allowed; }
+  .btn-sec { background: #334155; font-weight: normal; font-size: 0.85rem; padding: 6px 12px; }
+  .btn-sec:hover { background: #475569; }
+  .btn-danger { background: #7f1d1d; font-weight: normal; font-size: 0.85rem; padding: 6px 12px; }
+  .btn-danger:hover { background: #991b1b; }
+  .history-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding-top: 10px; border-top: 1px dashed #334155; margin-top: 12px; }
+  .history-bar select { flex: 1; min-width: 220px; font-size: 0.88rem; padding: 7px 10px; background: #0f172a; }
   .meta { font-size: 0.85rem; color: #94a3b8; margin-bottom: 14px; border-bottom: 1px solid #334155; padding-bottom: 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   .msg-box { margin-bottom: 16px; padding: 16px 20px; border-radius: 12px; }
   .msg-ai { background: #1e293b; border-left: 4px solid #38bdf8; }
   .msg-user { background: #172554; border-right: 4px solid #60a5fa; margin-left: 40px; }
   .msg-role { font-size: 0.8rem; color: #94a3b8; margin-bottom: 6px; font-weight: bold; }
-  .msg-ai h2, .msg-ai h3 { color: #7dd3fc; margin-top: 1.1em; font-size: 1.1rem; }
+  .msg-ai h2, .msg-ai h3 { color: #7dd3fc; margin-top: 1.1em; font-size: 1.08rem; }
   .msg-ai strong { color: #fbbf44; }
   #chat-bar { display: none; position: fixed; bottom: 0; left: 0; right: 0; background: #0f172a; border-top: 1px solid #334155; padding: 12px 16px; z-index: 100; }
-  #chat-inner { max-width: 880px; margin: 0 auto; display: flex; gap: 10px; }
+  #chat-inner { max-width: 900px; margin: 0 auto; display: flex; gap: 10px; }
 </style>
 </head>
 <body>
-  <h1>📈 A股威科夫操盘法云端分析终端 (实时K线+多轮追问)</h1>
+  <h1>
+    <span>📈 A股四维量价与真假突破研判终端</span>
+    <span class="badge">威科夫 · OBV · 道氏 · 波浪</span>
+  </h1>
   <div class="card">
     <div class="row">
       <input id="symbol" type="text" placeholder="股票代码 (如 600519)" value="600519">
       <select id="days">
-        <option value="60">近 60 交易日 (短线波段)</option>
-        <option value="120" selected>近 120 交易日 (标准周期)</option>
-        <option value="250">近 250 交易日 (大周期背景)</option>
+        <option value="60">近 60 交易日 (短线突破)</option>
+        <option value="120" selected>近 120 交易日 (标准结构)</option>
+        <option value="250">近 250 交易日 (大浪级背景)</option>
       </select>
       <input id="code" type="password" placeholder="访问密码 (若未设可留空)">
-      <button id="btn" onclick="startAnalysis()">开始威科夫研判</button>
+      <button id="btn" onclick="startAnalysis()">开始四维研判</button>
     </div>
-    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充首轮关注点或持仓成本（研判完成后底部可继续多轮实时追问）">
+    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充关注点（如：昨日放量突破前高，结合OBV和波浪判断是否为真突破？）">
+    
+    <div class="history-bar">
+      <span style="font-size:0.85rem; color:#94a3b8;">📂 本地历史档案：</span>
+      <select id="history-select" onchange="loadSelectedHistory()">
+        <option value="">-- 暂无保存的研判记录 --</option>
+      </select>
+      <button class="btn-sec" onclick="exportMarkdown()">导出当前MD</button>
+      <button class="btn-danger" onclick="deleteCurrentHistory()">删除此条</button>
+    </div>
   </div>
 
   <div id="status-bar" class="meta" style="display:none;">
     <span id="meta-text"></span>
-    <button onclick="clearChat()" style="background:#334155; padding:4px 10px; font-size:0.8rem;">清空对话</button>
+    <button class="btn-sec" onclick="clearCurrentView()">清空屏幕</button>
   </div>
 
   <div id="chat-stream"></div>
 
   <div id="chat-bar">
     <div id="chat-inner">
-      <input id="followup-input" type="text" placeholder="自动同步最新K线追问（如：结合最新一根K线，明日低吸点位与止损设在哪？）..." onkeydown="if(event.key==='Enter') sendFollowup()">
+      <input id="followup-input" type="text" placeholder="自动同步最新K线与OBV追问（如：按3浪主升还是B浪诱多应对？明日止损设哪？）..." onkeydown="if(event.key==='Enter') sendFollowup()">
       <button id="send-btn" onclick="sendFollowup()">同步K线并追问</button>
     </div>
   </div>
 
 <script>
+const STORAGE_KEY = 'wyckoff_4d_records_v1';
 let chatHistory = [];
 let currentSymbol = "";
+let currentRecordId = null;
 
 window.onload = () => {
   const savedCode = localStorage.getItem('wyckoff_code');
   if (savedCode) document.getElementById('code').value = savedCode;
+  renderHistoryDropdown();
 };
 
-function appendMessage(role, markdownText) {
+function getRecords() {
+  try {
+    return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
+  } catch {
+    return [];
+  }
+}
+
+function saveRecords(records) {
+  // 最多保留最近 50 条完整多轮记录，防止超出浏览器 localStorage 5MB 上限
+  const trimmed = records.slice(0, 50);
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(trimmed));
+  renderHistoryDropdown();
+}
+
+function renderHistoryDropdown() {
+  const records = getRecords();
+  const sel = document.getElementById('history-select');
+  if (records.length === 0) {
+    sel.innerHTML = '<option value="">-- 暂无保存的研判记录 --</option>';
+    return;
+  }
+  sel.innerHTML = '<option value="">-- 选择历史研判记录恢复对话 (' + records.length + '条) --</option>' +
+    records.map(r => {
+      const selected = r.id === currentRecordId ? 'selected' : '';
+      const turnCount = Math.floor(r.messages.length / 2);
+      return `<option value="${r.id}" ${selected}>[${r.updatedAt}] ${r.symbol} (${r.days}日 · 收${r.latestClose} · ${turnCount}轮对话)</option>`;
+    }).join('');
+}
+
+function upsertCurrentRecord(symbol, days, dataSource, latestDate, latestClose, messages) {
+  const records = getRecords();
+  const nowStr = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+  if (!currentRecordId) {
+    currentRecordId = 'rec_' + Date.now();
+  }
+  const idx = records.findIndex(r => r.id === currentRecordId);
+  const recordObj = {
+    id: currentRecordId,
+    symbol,
+    days,
+    dataSource,
+    latestDate,
+    latestClose,
+    updatedAt: nowStr,
+    messages
+  };
+  if (idx >= 0) {
+    records.splice(idx, 1);
+  }
+  records.unshift(recordObj);
+  saveRecords(records);
+}
+
+function loadSelectedHistory() {
+  const sel = document.getElementById('history-select');
+  const id = sel.value;
+  if (!id) return;
+  const records = getRecords();
+  const rec = records.find(r => r.id === id);
+  if (!rec) return;
+
+  currentRecordId = rec.id;
+  currentSymbol = rec.symbol;
+  chatHistory = rec.messages;
+
+  document.getElementById('symbol').value = rec.symbol.split('.')[0];
+  document.getElementById('days').value = rec.days;
+
+  const statusBar = document.getElementById('status-bar');
+  const metaText = document.getElementById('meta-text');
+  const stream = document.getElementById('chat-stream');
+
+  statusBar.style.display = 'flex';
+  metaText.innerText = `已载入历史档案：${rec.symbol} ｜ 原K线基准：${rec.latestDate} (收 ${rec.latestClose}) ｜ 下方追问将自动同步最新K线`;
+  stream.innerHTML = '';
+
+  // 渲染对话流（跳过第0条包含超长CSV的原始系统Prompt，从第1条AI首轮报告开始展示）
+  for (let i = 1; i < chatHistory.length; i++) {
+    const msg = chatHistory[i];
+    appendMessage(msg.role, msg.content, false);
+  }
+  document.getElementById('chat-bar').style.display = 'block';
+}
+
+function deleteCurrentHistory() {
+  if (!currentRecordId) return alert('当前没有选中的历史记录');
+  const records = getRecords().filter(r => r.id !== currentRecordId);
+  saveRecords(records);
+  clearCurrentView();
+}
+
+function exportMarkdown() {
+  if (chatHistory.length < 2) return alert('当前没有可导出的研判内容');
+  const records = getRecords();
+  const rec = records.find(r => r.id === currentRecordId);
+  const title = rec ? `${rec.symbol}_四维真假突破复盘_${rec.latestDate}` : `${currentSymbol}_四维复盘`;
+  let md = `# ${title}\n\n`;
+  for (let i = 1; i < chatHistory.length; i++) {
+    const m = chatHistory[i];
+    md += m.role === 'user' ? `## 🧑‍💻 追问\n${m.content}\n\n---\n\n` : `## 🤖 研判结论\n${m.content}\n\n---\n\n`;
+  }
+  const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `${title}.md`;
+  a.click();
+}
+
+function appendMessage(role, markdownText, autoScroll = true) {
   const stream = document.getElementById('chat-stream');
   const div = document.createElement('div');
   div.className = role === 'user' ? 'msg-box msg-user' : 'msg-box msg-ai';
-  const roleLabel = role === 'user' ? '🧑‍💻 你的追问' : '🤖 威科夫操盘官 (GLM-4-Flash · 已锚定最新K线)';
+  const roleLabel = role === 'user' ? '🧑‍💻 你的追问' : '🤖 四维操盘官 (威科夫 + OBV + 道氏 + 波浪)';
   div.innerHTML = `<div class="msg-role">${roleLabel}</div><div>${marked.parse(markdownText)}</div>`;
   stream.appendChild(div);
-  window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  if (autoScroll) {
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+  }
 }
 
-function clearChat() {
+function clearCurrentView() {
   chatHistory = [];
   currentSymbol = "";
+  currentRecordId = null;
   document.getElementById('chat-stream').innerHTML = '';
   document.getElementById('status-bar').style.display = 'none';
   document.getElementById('chat-bar').style.display = 'none';
+  document.getElementById('history-select').value = '';
 }
 
 async function startAnalysis() {
@@ -323,12 +466,13 @@ async function startAnalysis() {
   if (code) localStorage.setItem('wyckoff_code', code);
 
   btn.disabled = true;
-  btn.innerText = '拉取最新K线与推演中...';
+  btn.innerText = '计算OBV与四维推演中...';
   stream.innerHTML = '';
   chatHistory = [];
+  currentRecordId = null;
   currentSymbol = symbol;
   statusBar.style.display = 'flex';
-  metaText.innerText = '正在连接云端数据源并计算最新量比与均线...';
+  metaText.innerText = '正在拉取K线、计算OBV能量潮与均线序列...';
 
   try {
     const resp = await fetch('/api/analyze', {
@@ -339,11 +483,13 @@ async function startAnalysis() {
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || '请求失败');
 
-    metaText.innerText = `标的：${data.symbol} ｜ 数据源：${data.data_source} ｜ 最新K线：${data.latest_date} (收 ${data.latest_close}) ｜ 支持实时多轮追问`;
+    currentSymbol = data.symbol;
+    metaText.innerText = `标的：${data.symbol} ｜ 数据源：${data.data_source} ｜ 最新K线：${data.latest_date} (收 ${data.latest_close}) ｜ 已自动存入本地档案`;
     chatHistory = [
       { role: 'user', content: data.init_prompt },
       { role: 'assistant', content: data.analysis }
     ];
+    upsertCurrentRecord(data.symbol, days, data.data_source, data.latest_date, data.latest_close, chatHistory);
     appendMessage('assistant', data.analysis);
     document.getElementById('chat-bar').style.display = 'block';
     document.getElementById('followup-input').focus();
@@ -352,7 +498,7 @@ async function startAnalysis() {
     stream.innerHTML = `<div class="msg-box msg-ai"><p style="color:#f87171;">错误详情：${e.message}</p></div>`;
   } finally {
     btn.disabled = false;
-    btn.innerText = '开始威科夫研判';
+    btn.innerText = '开始四维研判';
   }
 }
 
@@ -360,6 +506,7 @@ async function sendFollowup() {
   const input = document.getElementById('followup-input');
   const sendBtn = document.getElementById('send-btn');
   const code = document.getElementById('code').value.trim();
+  const days = parseInt(document.getElementById('days').value);
   const text = input.value.trim();
 
   if (!text || chatHistory.length === 0 || !currentSymbol) return;
@@ -367,7 +514,7 @@ async function sendFollowup() {
   input.value = '';
   input.disabled = true;
   sendBtn.disabled = true;
-  sendBtn.innerText = '同步K线推演中...';
+  sendBtn.innerText = '同步最新K线推演中...';
 
   appendMessage('user', text);
   chatHistory.push({ role: 'user', content: text });
@@ -382,6 +529,14 @@ async function sendFollowup() {
     if (!resp.ok) throw new Error(data.detail || '追问失败');
 
     chatHistory.push({ role: 'assistant', content: data.reply });
+    
+    // 同步更新本地历史记录中的多轮对话内容
+    const records = getRecords();
+    const existing = records.find(r => r.id === currentRecordId);
+    if (existing) {
+      upsertCurrentRecord(existing.symbol, existing.days, existing.dataSource, existing.latestDate, existing.latestClose, chatHistory);
+    }
+
     appendMessage('assistant', data.reply);
   } catch (e) {
     chatHistory.pop();
