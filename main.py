@@ -19,7 +19,7 @@ app.add_middleware(
 
 TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-ACCESS_CODE = os.getenv("ACCESS_CODE", "")  # 可选：设置后前端需输入密码才可调用
+ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -70,7 +70,6 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str) -> pd.Data
         df["trade_date"] = df["trade_date"].str.replace("-", "")
         for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
-        # 剔除停牌或成交量为0的无效交易日
         df = df[df["vol"] > 0].reset_index(drop=True)
         for col in ["open", "high", "low", "close", "pct_chg"]:
             df[col] = df[col].round(2)
@@ -88,7 +87,8 @@ def get_wyckoff_data(symbol: str, days: int = 120):
     end_dt = datetime.now()
     start_dt = end_dt - timedelta(days=int(days * 1.6) + 80)
     s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
-source = "Tushare Pro"
+
+    source = "Tushare Pro"
     try:
         df = fetch_from_tushare(ts_code, s_str, e_str)
     except Exception:
