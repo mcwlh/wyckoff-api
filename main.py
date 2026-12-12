@@ -4,14 +4,14 @@ import requests
 import pandas as pd
 import numpy as np
 import baostock as bs
-from datetime import datetime, timedelta
-from typing import List, Dict, Any
+from datetime import datetime, timedelta, timezone
+from typing import List, Dict, Any, Optional
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (V4.8.0)", version="4.8.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (V4.9.0 实时增强版)", version="4.9.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,11 +26,21 @@ ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
-CACHE_TTL_SECONDS = 180
+
+BJ_TZ = timezone(timedelta(hours=8))
+
+def get_beijing_now() -> datetime:
+    return datetime.now(BJ_TZ)
+
+def get_dynamic_cache_ttl() -> int:
+    now = get_beijing_now()
+    if now.weekday() < 5 and (915 <= now.hour * 100 + now.minute <= 1505):
+        return 30
+    return 180
 
 @app.get("/health")
 def health_check():
-    return {"status": "ok", "version": "4.8.0"}
+    return {"status": "ok", "version": "4.9.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -42,19 +52,88 @@ def normalize_code(symbol: str):
         return f"{code}.BJ", f"bj.{code}", f"bj{code}"
     raise ValueError(f"无法识别的A股代码格式: {symbol}")
 
-def get_stock_name(ts_code: str, bs_code: str, sina_code: str) -> str:
-    if ts_code in NAME_CACHE:
-        return NAME_CACHE[ts_code]
+def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
+    """
+    云端直连腾讯/新浪轻量实时行情接口（毫秒级，无需本地挂载）。
+    返回当日实时 OHLCV 与中文简称，用于补全盘中及 15:00-17:30 Baostock 未更新空窗期。
+    """
+    # 1. 优先腾讯财经接口 (qt.gtimg.cn)
     try:
-        resp = requests.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=3)
+        resp = requests.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=3.5)
         resp.encoding = "gbk"
         parts = resp.text.split("~")
-        if len(parts) > 2 and parts[1].strip():
+        if len(parts) > 37 and parts[1].strip():
             name = parts[1].strip()
             NAME_CACHE[ts_code] = name
-            return name
+            close_p = float(parts[3])
+            prev_close = float(parts[4])
+            open_p = float(parts[5])
+            vol_hand = float(parts[6])  # 腾讯成交量单位为“手”
+            high_p = float(parts[33])
+            low_p = float(parts[34])
+            amount_wan = float(parts[37])  # 成交额（万元）
+            raw_time = parts[30].strip()  # 格式如 20261211150003
+            trade_date = raw_time[:8] if len(raw_time) >= 8 else get_beijing_now().strftime("%Y%m%d")
+            pct_chg = round((close_p - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
+            if close_p > 0 and open_p > 0 and vol_hand > 0:
+                return {
+                    "name": name,
+                    "trade_date": trade_date,
+                    "open": round(open_p, 2),
+                    "high": round(high_p, 2),
+                    "low": round(low_p, 2),
+                    "close": round(close_p, 2),
+                    "vol": vol_hand * 100.0,  # 统一转换为“股”，与 Baostock 对齐
+                    "amount": amount_wan * 10000.0,
+                    "pct_chg": pct_chg,
+                    "rt_source": "腾讯实时"
+                }
     except Exception:
         pass
+
+    # 2. 容错回退新浪财经接口 (hq.sinajs.cn)
+    try:
+        headers = {"Referer": "https://finance.sina.com.cn"}
+        resp = requests.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=3.5)
+        resp.encoding = "gbk"
+        if '="' in resp.text:
+            body = resp.text.split('="')[1].split('"')[0]
+            parts = body.split(",")
+            if len(parts) > 30 and parts[0].strip():
+                name = parts[0].strip()
+                NAME_CACHE[ts_code] = name
+                open_p = float(parts[1])
+                prev_close = float(parts[2])
+                close_p = float(parts[3])
+                high_p = float(parts[4])
+                low_p = float(parts[5])
+                vol_shares = float(parts[8])  # 新浪成交量单位为“股”
+                amount_yuan = float(parts[9])
+                trade_date = parts[30].strip().replace("-", "")
+                pct_chg = round((close_p - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
+                if close_p > 0 and open_p > 0 and vol_shares > 0:
+                    return {
+                        "name": name,
+                        "trade_date": trade_date,
+                        "open": round(open_p, 2),
+                        "high": round(high_p, 2),
+                        "low": round(low_p, 2),
+                        "close": round(close_p, 2),
+                        "vol": vol_shares,
+                        "amount": amount_yuan,
+                        "pct_chg": pct_chg,
+                        "rt_source": "新浪实时"
+                    }
+    except Exception:
+        pass
+
+    return None
+
+def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]]) -> str:
+    if rt_quote and rt_quote.get("name"):
+        return rt_quote["name"]
+    if ts_code in NAME_CACHE:
+        return NAME_CACHE[ts_code]
     try:
         lg = bs.login()
         if lg.error_code == '0':
@@ -86,6 +165,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
     cols = resp["data"]["fields"]
     df = pd.DataFrame(resp["data"]["items"], columns=cols)
+    df["vol"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0  # Tushare vol 为手，转为股
     return df.sort_values("trade_date").reset_index(drop=True)
 
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str = "d") -> pd.DataFrame:
@@ -148,17 +228,22 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
 
     cache_key = (ts_code, days, freq)
     now_ts = time.time()
+    ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
         cached_ts, cached_res = MARKET_CACHE[cache_key]
-        if now_ts - cached_ts < CACHE_TTL_SECONDS:
+        if now_ts - cached_ts < ttl:
             res_copy = dict(cached_res)
             res_copy["data_source"] = cached_res["data_source"] + " · 极速缓存"
             return res_copy
 
-    stock_name = get_stock_name(ts_code, bs_code, sina_code)
+    # 先拉取腾讯/新浪实时行情快照（既能拿中文简称，又能用于日线盘中/盘后空窗补全）
+    rt_quote = fetch_realtime_quote(ts_code, sina_code)
+    stock_name = get_stock_name(ts_code, bs_code, rt_quote)
     display_title = f"{ts_code} {stock_name}".strip()
 
-    end_dt = datetime.now()
+    end_dt = get_beijing_now()
+    is_realtime_patched = False
+
     if freq == "d":
         lookback_cal_days = max(int(days * 1.6) + 90, 110)
         start_dt = end_dt - timedelta(days=lookback_cal_days)
@@ -176,6 +261,25 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
                 df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
             except Exception as e2:
                 raise HTTPException(status_code=502, detail=f"行情获取失败: {str(e2)}")
+
+        # 若实时行情日期晚于历史底库最后一条日期，自动拼接今日实时K线
+        if rt_quote and not df.empty:
+            last_hist_date = str(df.iloc[-1]["trade_date"]).strip()
+            rt_date = str(rt_quote["trade_date"]).strip()
+            if rt_date > last_hist_date:
+                new_row = pd.DataFrame([{
+                    "trade_date": rt_date,
+                    "open": rt_quote["open"],
+                    "high": rt_quote["high"],
+                    "low": rt_quote["low"],
+                    "close": rt_quote["close"],
+                    "vol": rt_quote["vol"],
+                    "amount": rt_quote["amount"],
+                    "pct_chg": rt_quote["pct_chg"]
+                }])
+                df = pd.concat([df, new_row], ignore_index=True)
+                source = f"{source}+{rt_quote['rt_source']}"
+                is_realtime_patched = True
     else:
         start_dt = end_dt - timedelta(days=45)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
@@ -185,6 +289,7 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"分钟级行情获取失败: {str(e2)}")
 
+    # 基于拼接后的完整序列动态重算均线、量比、OBV
     df["ma20"] = df["close"].rolling(20).mean().round(2)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
     df["vol_ma5"] = df["vol"].rolling(5).mean()
@@ -209,6 +314,7 @@ def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
         "freq": freq,
         "freq_label": FREQ_LABELS[freq],
         "data_source": source,
+        "is_realtime_patched": is_realtime_patched,
         "bars_count": len(df_recent),
         "latest_bar": latest_bar,
         "ohlcv_csv": csv_data
@@ -282,9 +388,10 @@ def analyze_stock(req: AnalyzeReq):
     data = get_wyckoff_data(req.symbol, req.days, req.freq)
     lb = data["latest_bar"]
     unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
+    rt_note = "（含最新实时行情快照拼接）" if data.get("is_realtime_patched") else ""
 
     init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论与艾略特波浪理论**的A股实战派分析专家。
-标的：**{data['display_title']}**，最近 {data['bars_count']} {unit_name}量价与指标数据（CSV格式）：
+标的：**{data['display_title']}**，最近 {data['bars_count']} {unit_name}量价与指标数据{rt_note}（CSV格式）：
 
 {data['ohlcv_csv']}
 
@@ -331,7 +438,7 @@ def chat_followup(req: ChatReq):
         fresh_data = get_wyckoff_data(req.symbol, days=15, freq=req.freq)
         lb = fresh_data["latest_bar"]
         latest_snippet = (
-            f"\n\n【同步最新15根{fresh_data['freq_label']} ({fresh_data['display_title']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
+            f"\n\n【同步最新15根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
             f"【追问回答铁律】本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话直接回答用户问题，给出明确买卖价位，并在末尾更新紧凑的{ACTION_CARD_SPEC}"
         )
@@ -417,23 +524,23 @@ def index_page():
 <body>
   <h1>
     <span>📈 A股四维量价与真假突破研判终端</span>
-    <span class="badge">大白话买卖卡 · 首轮专业逐日 · 追问极速直答</span>
+    <span class="badge">全天候实时拼接 · 电脑/手机双端 · 大白话买卖卡</span>
   </h1>
   <div class="card">
     <div class="row">
       <input id="symbol" type="text" inputmode="numeric" placeholder="股票代码 (如 600519)" value="600519">
       <select id="timeframe">
-        <optgroup label="── 短线微观日线 ──">
+        <optgroup label="── 短线微观日线 (自动拼接当日实时) ──">
           <option value="d:3">近 3 交易日 (超短试盘/异动)</option>
           <option value="d:5" selected>近 5 交易日 (周线级微观量价)</option>
           <option value="d:10">近 10 交易日 (双周启动验证)</option>
         </optgroup>
-        <optgroup label="── 中大周期日线 ──">
+        <optgroup label="── 中大周期日线 (自动拼接当日实时) ──">
           <option value="d:60">近 60 交易日 (季度波段突破)</option>
           <option value="d:120">近 120 交易日 (半年标准结构)</option>
           <option value="d:250">近 250 交易日 (年线大浪背景)</option>
         </optgroup>
-        <optgroup label="── 分钟级分时结构 (Baostock) ──">
+        <optgroup label="── 分钟级分时结构 (盘后历史数据) ──">
           <option value="15:80">15分钟线 · 近80根 (约5日分时)</option>
           <option value="30:80">30分钟线 · 近80根 (约10日分时)</option>
           <option value="60:80">60分钟线 · 近80根 (约20日分时)</option>
@@ -454,7 +561,6 @@ def index_page():
       <button class="btn-danger" onclick="deleteCurrentHistory()">删除</button>
     </div>
 
-    <!-- 可展开的四维指标大白话速查抽屉 -->
     <div id="guide-drawer" class="guide-drawer">
       <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center;">
         <span>💡 四维量价指标大白话用法速查（看懂主力真假动作）</span>
@@ -487,13 +593,13 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取股票简称、K线行情与计算指标...</span>
+      <span id="progress-stage">⏳ 正在获取实时行情、历史K线与计算指标...</span>
       <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div id="progress-sub" class="progress-sub">正在同步开高低收、5日量比、OBV能量潮，并同时生成大白话参考卡与专业逐日拆解...</div>
+    <div id="progress-sub" class="progress-sub">正在同步最新实时价格、5日量比、OBV能量潮，并同时生成大白话参考卡与专业逐日拆解...</div>
   </div>
 
   <div id="status-bar" class="meta" style="display:none;">
@@ -553,10 +659,10 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：匹配股票简称、拉取K线与计算OBV...';
+      pStage.innerText = '📡 阶段 1/3：同步腾讯/新浪实时快照与历史K线...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
-      pSub.innerText = '正在同步最新开高低收、5日量比、OBV_MA10 与 MA20/MA50...';
+      pSub.innerText = '正在拼接最新开高低收、5日量比、OBV_MA10 与 MA20/MA50...';
     } else if (numSec <= 14.0) {
       pStage.innerText = '🧠 阶段 2/3：生成【大白话交易卡】与【专业逐日拆解】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
@@ -619,7 +725,7 @@ function setChatEnabled(enabled) {
   input.disabled = !enabled;
   sendBtn.disabled = !enabled;
   input.placeholder = enabled
-    ? '输入追问（如：成本XX元怎么操作？明日低吸点位在哪？）...'
+    ? '输入追问（自动同步最新实时价，如：成本XX元怎么操作？）...'
     : '先点上方「开始四维研判」或载入档案，即可多轮追问...';
 }
 
@@ -836,7 +942,7 @@ async function startAnalysis() {
     currentDisplayTitle = data.display_title || data.symbol;
     currentFreq = data.freq;
     statusBar.style.display = 'flex';
-    metaText.innerText = `标的：${currentDisplayTitle} ｜ ${data.freq_label} ｜ 最新：${data.latest_date} (收 ${data.latest_close}) ｜ ${data.elapsed_sec}s`;
+    metaText.innerText = `标的：${currentDisplayTitle} ｜ ${data.data_source} ｜ 最新：${data.latest_date} (收 ${data.latest_close}) ｜ ${data.elapsed_sec}s`;
     chatHistory = [
       { role: 'user', content: data.init_prompt },
       { role: 'assistant', content: data.analysis }
@@ -890,7 +996,7 @@ async function sendFollowup() {
       upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, existing.dataSource, existing.latestDate, existing.latestClose, chatHistory);
     }
 
-    appendMessage('assistant', data.reply, true, `本轮同步最新K线极速推演耗时 ${data.elapsed_sec}s`);
+    appendMessage('assistant', data.reply, true, `本轮同步最新实时K线推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
     chatHistory.pop();
