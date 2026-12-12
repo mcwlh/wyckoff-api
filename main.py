@@ -10,7 +10,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股四维量价结构与真假突破研判终端 (日线+分钟级)", version="4.2.0")
+app = FastAPI(title="A股四维量价结构与真假突破研判终端 (日线+分钟级)", version="4.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -76,7 +76,6 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str 
             df["trade_date"] = df["trade_date"].str.replace("-", "")
         else:
             df = pd.DataFrame(data_list, columns=["date", "time", "open", "high", "low", "close", "vol", "amount"])
-            # 将 Baostock 17位时间戳 YYYYMMDDHHMMSS000 格式化为 YYYY-MM-DD HH:MM
             t_str = df["time"].str.slice(0, 12)
             df["trade_date"] = t_str.str.slice(0, 4) + "-" + t_str.str.slice(4, 6) + "-" + t_str.str.slice(6, 8) + " " + t_str.str.slice(8, 10) + ":" + t_str.str.slice(10, 12)
             df["pct_chg"] = 0.0
@@ -100,7 +99,7 @@ FREQ_LABELS = {
 }
 
 @app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d"):
+def get_wyckoff_data(symbol: str, days: int = 5, freq: str = "d"):
     try:
         ts_code, bs_code = normalize_code(symbol)
     except ValueError as e:
@@ -111,7 +110,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d"):
 
     end_dt = datetime.now()
     if freq == "d":
-        # 即使只看3/5/10天，也前置拉取足够历史计算MA50和累计OBV基线
         lookback_cal_days = max(int(days * 1.6) + 90, 110)
         start_dt = end_dt - timedelta(days=lookback_cal_days)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
@@ -125,7 +123,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d"):
             except Exception as e2:
                 raise HTTPException(status_code=502, detail=f"双数据源均获取失败: {str(e2)}")
     else:
-        # 分钟级统一走 Baostock（前置拉取45个自然日以保证均线与OBV预热充足）
         start_dt = end_dt - timedelta(days=45)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         source = f"Baostock ({FREQ_LABELS[freq]})"
@@ -147,7 +144,10 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d"):
     df_recent = df.tail(days).copy()
     cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "obv", "obv_ma10", "ma20", "ma50"]
     csv_data = df_recent[cols_out].to_csv(index=False)
-    latest_bar = df_recent.iloc[-1].to_dict()
+
+    # 安全清理 NaN，防止 FastAPI JSON 序列化崩溃
+    raw_last = df_recent.iloc[-1].to_dict()
+    latest_bar = {k: (None if pd.isna(v) else v) for k, v in raw_last.items()}
 
     return {
         "symbol": ts_code,
@@ -190,7 +190,7 @@ ACTION_RULE_PROMPT = """
 
 class AnalyzeReq(BaseModel):
     symbol: str
-    days: int = 120
+    days: int = 5
     freq: str = "d"
     question: str = ""
     code: str = ""
@@ -277,7 +277,8 @@ def chat_followup(req: ChatReq):
 
 @app.get("/", response_class=HTMLResponse)
 def index_page():
-    return """<!DOCTYPE html>
+    # 必须使用 r""" 原始字符串，防止正则里的 \n 和 \s 被 Python 提前转义导致前端 JS 语法报错！
+    return r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
@@ -324,12 +325,12 @@ def index_page():
       <select id="timeframe">
         <optgroup label="── 短线微观日线 ──">
           <option value="d:3">近 3 交易日 (超短试盘/异动)</option>
-          <option value="d:5">近 5 交易日 (周线级微观量价)</option>
+          <option value="d:5" selected>近 5 交易日 (周线级微观量价)</option>
           <option value="d:10">近 10 交易日 (双周启动验证)</option>
         </optgroup>
         <optgroup label="── 中大周期日线 ──">
           <option value="d:60">近 60 交易日 (季度波段突破)</option>
-          <option value="d:120" selected>近 120 交易日 (半年标准结构)</option>
+          <option value="d:120">近 120 交易日 (半年标准结构)</option>
           <option value="d:250">近 250 交易日 (年线大浪背景)</option>
         </optgroup>
         <optgroup label="── 分钟级分时结构 (Baostock) ──">
@@ -341,7 +342,7 @@ def index_page():
       <input id="code" type="password" placeholder="访问密码 (若未设可留空)">
       <button id="btn" onclick="startAnalysis()">开始四维研判</button>
     </div>
-    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充首轮关注点（如：近3日放量突破，结合OBV和分时波浪判断是否为真突破？）">
+    <input id="question" type="text" style="width: 100%; box-sizing: border-box;" placeholder="可选：补充首轮关注点（如：近5日放量突破，结合OBV和波浪判断是否为真突破？）">
     
     <div class="history-bar">
       <span style="font-size:0.85rem; color:#94a3b8;">📂 本地历史档案：</span>
@@ -368,7 +369,7 @@ def index_page():
   </div>
 
 <script>
-const STORAGE_KEY = 'wyckoff_4d_records_v2';
+const STORAGE_KEY = 'wyckoff_4d_records_v3';
 let chatHistory = [];
 let currentSymbol = "";
 let currentFreq = "d";
