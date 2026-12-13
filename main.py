@@ -1,7 +1,9 @@
 import os
 import time
 import threading
+from concurrent.futures import ThreadPoolExecutor
 import requests
+from requests.adapters import HTTPAdapter
 import pandas as pd
 import numpy as np
 import baostock as bs
@@ -12,7 +14,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.4.0")
+app = FastAPI(title="A股研判终端", version="6.5.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -25,13 +27,21 @@ TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
+# 全局 HTTP 连接池复用（减少重复 TCP/TLS 握手耗时）
+HTTP_SESSION = requests.Session()
+_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
+HTTP_SESSION.mount("http://", _adapter)
+HTTP_SESSION.mount("https://", _adapter)
+
 # 读取端前复权锁定表：key 为 (ts_code, "YYYYMMDD")，value 为要锁定的列字典
-# 示例：("600467.SH", "日期"): {"low": 1.34}
 TDX_PRICE_LOCK: Dict[tuple, Dict[str, float]] = {}
 
+# 双层缓存：BASE_DF_CACHE 缓存原始行情+基础指标(按 ts_code, freq)，MARKET_CACHE 缓存完整视图结果
+BASE_DF_CACHE: Dict[tuple, tuple] = {}
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
 BS_LOCK = threading.Lock()
+FETCH_POOL = ThreadPoolExecutor(max_workers=12)
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -46,7 +56,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.4.0"}
+    return {"status": "ok", "version": "6.5.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -73,7 +83,7 @@ def lock_tdx_prices(df: pd.DataFrame, ts_code: str) -> pd.DataFrame:
 
 def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
     try:
-        resp = requests.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=3.5)
+        resp = HTTP_SESSION.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=2.5)
         resp.encoding = "gbk"
         parts = resp.text.split("~")
         if len(parts) > 37 and parts[1].strip():
@@ -107,7 +117,7 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
 
     try:
         headers = {"Referer": "https://finance.sina.com.cn"}
-        resp = requests.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=3.5)
+        resp = HTTP_SESSION.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=2.5)
         resp.encoding = "gbk"
         if '="' in resp.text:
             body = resp.text.split('="')[1].split('"')[0]
@@ -142,29 +152,6 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
 
     return None
 
-def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]]) -> str:
-    if rt_quote and rt_quote.get("name"):
-        return rt_quote["name"]
-    if ts_code in NAME_CACHE:
-        return NAME_CACHE[ts_code]
-    with BS_LOCK:
-        try:
-            lg = bs.login()
-            if lg.error_code == '0':
-                try:
-                    rs = bs.query_stock_basic(code=bs_code)
-                    while (rs.error_code == '0') & rs.next():
-                        row = rs.get_row_data()
-                        if len(row) > 1 and row[1].strip():
-                            name = row[1].strip()
-                            NAME_CACHE[ts_code] = name
-                            return name
-                finally:
-                    bs.logout()
-        except Exception:
-            pass
-    return ""
-
 def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     code_num, suffix = ts_code.split(".")
     secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
@@ -183,13 +170,13 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Referer": "https://quote.eastmoney.com/"
     }
-    resp = requests.get(url, params=params, headers=headers, timeout=8).json()
+    resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=6).json()
     data_obj = resp.get("data") or {}
     klines = data_obj.get("klines") or []
     if not klines:
         raise RuntimeError("东方财富前复权日线返回为空")
 
-    if data_obj.get("name") and ts_code not in NAME_CACHE:
+    if data_obj.get("name"):
         NAME_CACHE[ts_code] = str(data_obj["name"]).strip()
 
     rows = []
@@ -227,7 +214,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,open,high,low,close,vol,amount,pct_chg"
     }
-    resp = requests.post(url, json=payload_daily, timeout=10).json()
+    resp = HTTP_SESSION.post(url, json=payload_daily, timeout=8).json()
     if resp.get("code") != 0 or not resp.get("data", {}).get("items"):
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
     df = pd.DataFrame(resp["data"]["items"], columns=resp["data"]["fields"])
@@ -238,7 +225,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,adj_factor"
     }
-    resp_adj = requests.post(url, json=payload_adj, timeout=10).json()
+    resp_adj = HTTP_SESSION.post(url, json=payload_adj, timeout=8).json()
     if resp_adj.get("code") != 0 or not resp_adj.get("data", {}).get("items"):
         raise RuntimeError("Tushare 复权因子获取失败，回退至 Baostock 前复权源")
 
@@ -884,41 +871,28 @@ FREQ_LABELS = {
     "60": "60分钟线"
 }
 
-@app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = ""):
-    try:
-        ts_code, bs_code, sina_code = normalize_code(symbol)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    if freq not in FREQ_LABELS:
-        raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
-
-    clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, "v640")
+def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
+    base_key = (ts_code, freq, "v650")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
-    if cache_key in MARKET_CACHE:
-        cached_ts, cached_res = MARKET_CACHE[cache_key]
+    if base_key in BASE_DF_CACHE:
+        cached_ts, cached_df, cached_source, cached_rt = BASE_DF_CACHE[base_key]
         if now_ts - cached_ts < ttl:
-            res_copy = dict(cached_res)
-            res_copy["data_source"] = cached_res["data_source"] + " · 极速缓存"
-            return res_copy
-
-    rt_quote = fetch_realtime_quote(ts_code, sina_code)
-    stock_name = get_stock_name(ts_code, bs_code, rt_quote)
-    display_title = f"{ts_code} {stock_name}".strip()
+            return cached_df, cached_source + " · 极速缓存", cached_rt
 
     end_dt = get_beijing_now()
     is_realtime_patched = False
 
     if freq == "d":
-        s_str, e_str = "20200101", end_dt.strftime("%Y%m%d")
+        # 20210101至今约5+年数据，充分覆盖MA250与TROUGHBARS(45)递推，同时减轻传输体积
+        s_str, e_str = "20210101", end_dt.strftime("%Y%m%d")
+        rt_future = FETCH_POOL.submit(fetch_realtime_quote, ts_code, sina_code)
+        em_future = FETCH_POOL.submit(fetch_from_eastmoney_tdx, ts_code, s_str, e_str)
+
         df = None
         source = ""
-
         try:
-            df = fetch_from_eastmoney_tdx(ts_code, s_str, e_str)
+            df = em_future.result()
             source = "通达信同源前复权"
         except Exception:
             df = None
@@ -937,6 +911,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
             except Exception as e2:
                 raise HTTPException(status_code=502, detail=f"前复权行情获取失败: {str(e2)}")
 
+        rt_quote = rt_future.result()
         if rt_quote and not df.empty:
             last_hist_date = str(df.iloc[-1]["trade_date"]).strip()
             rt_date = str(rt_quote["trade_date"]).strip()
@@ -964,7 +939,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
             raise HTTPException(status_code=502, detail=f"分钟级前复权行情获取失败: {str(e2)}")
 
     df = lock_tdx_prices(df, ts_code)
-
     df = compute_ma_trend_score(df)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
     df = compute_niuxiong_line(df)
@@ -978,6 +952,34 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     direction = np.where(price_diff > 0, 1, np.where(price_diff < 0, -1, 0))
     df["obv"] = ((direction * df["vol"]).cumsum() / 10000.0).round(2)
     df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
+
+    BASE_DF_CACHE[base_key] = (now_ts, df, source, is_realtime_patched)
+    return df, source, is_realtime_patched
+
+@app.get("/api/wyckoff_data")
+def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = ""):
+    try:
+        ts_code, bs_code, sina_code = normalize_code(symbol)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    if freq not in FREQ_LABELS:
+        raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
+
+    clean_anchor = anchor.strip()
+    cache_key = (ts_code, days, freq, clean_anchor, "v650")
+    now_ts = time.time()
+    ttl = get_dynamic_cache_ttl()
+    if cache_key in MARKET_CACHE:
+        cached_ts, cached_res = MARKET_CACHE[cache_key]
+        if now_ts - cached_ts < ttl:
+            res_copy = dict(cached_res)
+            res_copy["data_source"] = cached_res["data_source"] + " · 极速缓存"
+            return res_copy
+
+    df, source, is_realtime_patched = _get_or_build_base_df(ts_code, bs_code, sina_code, freq)
+    stock_name = NAME_CACHE.get(ts_code, "")
+    display_title = f"{ts_code} {stock_name}".strip()
 
     core_obs = build_unified_core_observation(df, FREQ_LABELS[freq])
 
@@ -994,14 +996,15 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         trough_pct=45.0 if freq == "d" else 12.0
     )
 
-    micro_bars = min(max(days, 20), 25) if freq == "d" else min(days, 30)
+    micro_bars = min(max(days, 20), 22) if freq == "d" else min(days, 25)
     df_recent = df.tail(micro_bars).copy()
     for col in ["open", "high", "low", "close"]:
         df_recent[col] = df_recent[col].round(2)
 
+    # 精简CSV列，降低大模型输入Token耗时
     cols_out = [
         "trade_date", "open", "high", "low", "close", "pct_chg",
-        "vol", "vol_ratio", "vol_ratio89", "ma_score", "niuxiong", "obv", "obv_ma10", "ma20", "ma50"
+        "vol", "vol_ratio", "niuxiong", "obv", "obv_ma10", "ma20", "ma50"
     ]
     csv_data = df_recent[cols_out].to_csv(index=False)
 
@@ -1026,7 +1029,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     MARKET_CACHE[cache_key] = (now_ts, result)
     return result
 
-def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2600) -> str:
+def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 1900) -> str:
     if not ZHIPU_API_KEY:
         raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 ZHIPU_API_KEY")
     zhipu_url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
@@ -1040,7 +1043,7 @@ def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2600) -> str:
         "temperature": 0.2,
         "max_tokens": max_tokens
     }
-    resp = requests.post(zhipu_url, headers=headers, json=payload, timeout=58)
+    resp = HTTP_SESSION.post(zhipu_url, headers=headers, json=payload, timeout=58)
     if resp.status_code != 200:
         raise HTTPException(status_code=502, detail=f"智谱 API 调用失败 ({resp.status_code}): {resp.text}")
     resp_json = resp.json()
@@ -1058,14 +1061,14 @@ ACTION_CARD_SPEC = """
 
 DUAL_OUTPUT_SPEC = f"""
 【严格双段输出格式要求】
-注意：所有历史与最新数据均已严格处理为**前复权价格**，你输出的所有价位必须严格基于前复权数据。
+注意：所有历史与最新数据均已严格处理为**前复权价格**，你输出的所有价位必须严格基于前复权数据。言简意赅，直击要害，每条剖析控制在 2–3 句内，拒绝套话废话。
 【重要空间逻辑铁律】：任何价格**高于**最新收盘价的台阶线，只能称为**上方压力**；任何价格**低于或等于**最新收盘价的台阶线，才能称为**下方支撑**！严禁把高于当前价的台阶写成支撑！
 【去重与精简铁律】：决策线、牛熊线、当天分数、五天前分数、量能（5日/89日均量线）已在页面顶部状态栏完整展示，**不要**在第二部分（大白话速览）中再次单列模块重复罗列，也**不要**输出「五维核心要点速览」模块，避免与专业拆解冲突！
 
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
 第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量化与逐日/逐K线深度拆解（全前复权）】
-- 面向专业操盘手，直接展开深度量化拆解（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
+- 面向专业操盘手，直接展开深度量化拆解（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、OBV数值、MA20/MA50）：
   1. **百分比台阶线、牛熊线与决策线博弈及近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线、牛熊分界线及半年顶格量决策线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
@@ -1116,16 +1119,16 @@ def analyze_stock(req: AnalyzeReq):
 【近期微观逐K线明细（最近 {data['bars_count']} {unit_name}，前复权CSV格式）】
 {data['ohlcv_csv']}
 
-最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
+最新K线({lb['trade_date']})快照：开{lb['open']} 高{lb['high']} 低{lb['low']} 收{lb['close']}({lb['pct_chg']}%)，OBV={lb['obv']}(均线{lb['obv_ma10']})，MA20={lb['ma20']}，MA50={lb['ma50']}。
 用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于通达信TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。牢记空间逻辑铁律：高于当前收盘价的台阶只能叫压力，低于或等于当前收盘价的台阶才能叫支撑，绝不混淆！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，第二部分大白话速览中绝不重复罗列，也绝不输出五维核心要点速览，仅保留一句话核心结论、当前区间百分比台阶线对照表、大白话交易参考卡。"},
+        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。言简意赅，拒绝套话。牢记空间逻辑铁律：高于当前收盘价的台阶只能叫压力，低于或等于当前收盘价的台阶才能叫支撑，绝不混淆！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，第二部分大白话速览中绝不重复罗列，也绝不输出五维核心要点速览，仅保留一句话核心结论、当前区间百分比台阶线对照表、大白话交易参考卡。"},
         {"role": "user", "content": init_prompt}
     ]
-    result_text = call_zhipu(messages, max_tokens=2600)
+    result_text = call_zhipu(messages, max_tokens=1900)
     elapsed = round(time.time() - t0, 1)
 
     return {
@@ -1178,7 +1181,7 @@ def chat_followup(req: ChatReq):
         updated_banner = pct_info["ui_banner"]
         updated_core_banner = core_obs["ui_core_banner"]
         latest_snippet = (
-            f"\n\n【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']})】\n"
+            f"\n\n【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分)】\n"
             f"{fresh_data['ohlcv_csv']}\n"
             f"{pct_block}\n"
             f"{core_obs['prompt_text']}\n"
@@ -1197,7 +1200,7 @@ def chat_followup(req: ChatReq):
         {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。严禁把高于当前价的台阶线写成支撑！回答用户追问时，绝对不要重复输出专业版逐日拆解，也不要重复罗列顶部状态栏已有的牛熊线/决策线/分数/量能明细，只给通俗易懂的直接解答，列出严格区分支撑与压力的百分比台阶线对照表（附价格及当前差值几个点），以及买卖止损价位卡。"}
     ] + patched_messages
 
-    reply = call_zhipu(full_messages, max_tokens=1450)
+    reply = call_zhipu(full_messages, max_tokens=1000)
     elapsed = round(time.time() - t0, 1)
     return {
         "reply": reply,
@@ -1297,8 +1300,8 @@ def index_page():
   </h1>
   <div class="card">
     <div class="control-grid">
-      <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如600519)" value="600519">
-      <select id="timeframe">
+      <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如600519)" value="600519" oninput="schedulePrefetch()">
+      <select id="timeframe" onchange="schedulePrefetch()">
         <optgroup label="── 黄金推荐周期 (通达信TROUGHBARS 45%波谷基准) ──">
           <option value="d:120" selected>近 120 交易日 (半年观察窗·推荐)</option>
           <option value="d:60">近 60 交易日 (季度结构观察)</option>
@@ -1341,7 +1344,7 @@ def index_page():
       <div class="guide-grid">
         <div class="guide-item">
           <strong>1. 通达信 TROUGHBARS(L,45,1) 百分比台阶线</strong>
-          <span>严格对齐通达信上市全量递推 <b>TROUGHBARS(L,45,1)</b> 波谷低价（含中间层基准与翻倍线）；低于当前价为<b>下方支撑</b>，高于当前价为<b>上方压力</b>。</span>
+          <span>严格对齐通达信前复权递推 <b>TROUGHBARS(L,45,1)</b> 波谷低价（含中间层基准与翻倍线）；低于当前价为<b>下方支撑</b>，高于当前价为<b>上方压力</b>。</span>
         </div>
         <div class="guide-item">
           <strong>2. 牛熊线 & 顶格量决策线 & 评分 & 双均量</strong>
@@ -1370,7 +1373,7 @@ def index_page():
   <!-- 批量队列看板 -->
   <div id="batch-panel" class="batch-panel">
     <div class="batch-header">
-      <span id="batch-status-text">📦 批量队列（2并发安全执行，点击标签切换对应个股研判）</span>
+      <span id="batch-status-text">📦 批量队列（4并发极速执行，点击标签切换对应个股研判）</span>
       <button class="btn-sec" style="width:auto;min-height:28px;padding:3px 8px;font-size:0.78rem;" onclick="closeBatchPanel()">关闭队列栏</button>
     </div>
     <div id="batch-pills" class="batch-pills"></div>
@@ -1381,7 +1384,7 @@ def index_page():
     <div class="modal-card">
       <div class="modal-title">
         <span>📥 批量导入股票代码（最多 5 只）</span>
-        <span style="font-size:0.78rem;color:#94a3b8;font-weight:normal;">2并发安全队列 · 自动去重</span>
+        <span style="font-size:0.78rem;color:#94a3b8;font-weight:normal;">4并发极速队列 · 自动去重</span>
       </div>
       <div style="font-size:0.84rem;color:#cbd5e1;">
         支持直接粘贴代码（换行、空格、逗号分隔，如 <code>600519, 002708, 301287</code>），或上传 <code>.txt</code> / <code>.csv</code> 文件（超出5只自动取前5只）：
@@ -1403,8 +1406,8 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取前复权实时行情、通达信TROUGHBARS(45)波谷低价与波段骨架...</span>
-      <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
+      <span id="progress-stage">⏳ 正在并行获取前复权行情、通达信TROUGHBARS(45)波谷低价与波段骨架...</span>
+      <span id="progress-timer">已耗时 0.0s / 预计 ~8s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
@@ -1433,7 +1436,7 @@ def index_page():
 <script>
 const STORAGE_KEY = 'wyckoff_4d_records_v6';
 const MAX_BATCH_COUNT = 5;
-const BATCH_CONCURRENCY = 2;
+const BATCH_CONCURRENCY = 4;
 
 let chatHistory = [];
 let currentSymbol = "";
@@ -1445,6 +1448,23 @@ let currentRecordId = null;
 let timerInterval = null;
 let batchTasks = [];
 let isBatchRunning = false;
+let prefetchTimer = null;
+let lastPrefetchKey = "";
+
+// 输满6位代码或切换周期时静默预热后端行情缓存
+function schedulePrefetch() {
+  if (prefetchTimer) clearTimeout(prefetchTimer);
+  prefetchTimer = setTimeout(() => {
+    const raw = document.getElementById('symbol').value.trim().split('.')[0];
+    if (!/^(?:60|68|00|30|8|4|92)\d{4}$/.test(raw)) return;
+    const tfVal = document.getElementById('timeframe').value;
+    const [freq, daysStr] = tfVal.split(':');
+    const key = `${raw}:${freq}:${daysStr}`;
+    if (key === lastPrefetchKey) return;
+    lastPrefetchKey = key;
+    fetch(`/api/wyckoff_data?symbol=${encodeURIComponent(raw)}&days=${daysStr}&freq=${encodeURIComponent(freq)}`).catch(() => {});
+  }, 300);
+}
 
 function parseStockCodes(rawText) {
   if (!rawText) return [];
@@ -1511,7 +1531,7 @@ function renderBatchPills() {
   const statusEl = document.getElementById('batch-status-text');
   const doneCnt = batchTasks.filter(t => t.status === 'done' || t.status === 'error').length;
   statusEl.innerText = isBatchRunning
-    ? `📦 批量队列运行中 (${doneCnt}/${batchTasks.length} 完成 · 2并发安全执行)`
+    ? `📦 批量队列运行中 (${doneCnt}/${batchTasks.length} 完成 · 4并发极速执行)`
     : `✅ 批量队列已完成 (${doneCnt}/${batchTasks.length} · 点击标签查看对应研判)`;
 
   container.innerHTML = batchTasks.map((t, idx) => {
@@ -1665,7 +1685,7 @@ function startTimer(isFollowup = false) {
 
   if (!isFollowup) {
     pBox.style.display = 'block';
-    pFill.style.width = '8%';
+    pFill.style.width = '10%';
   }
 
   timerInterval = setInterval(() => {
@@ -1677,21 +1697,21 @@ function startTimer(isFollowup = false) {
       return;
     }
 
-    if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步全量前复权快照、计算通达信TROUGHBARS(45)台阶线、牛熊线、决策线...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
-      pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
-      pSub.innerText = '正在测算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
-    } else if (numSec <= 14.0) {
+    if (numSec <= 2.0) {
+      pStage.innerText = '📡 阶段 1/3：并行获取前复权行情、通达信TROUGHBARS(45)波谷与牛熊决策线...';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~8s`;
+      pFill.style.width = Math.min(30, 10 + numSec * 10) + '%';
+      pSub.innerText = '正在计算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
+    } else if (numSec <= 10.0) {
       pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【台阶线对照及交易卡】...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
-      pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~9s`;
+      pFill.style.width = Math.min(86, 30 + (numSec - 2) * 7) + '%';
       pSub.innerText = '正在交叉验证前复权宏观波段结构、台阶线支撑压力、牛熊线与决策线信号...';
     } else {
-      const remain = Math.max(0, (50 - numSec)).toFixed(0);
-      pStage.innerText = '⚡ 阶段 3/3：云端实例唤醒中...';
+      const remain = Math.max(0, (45 - numSec)).toFixed(0);
+      pStage.innerText = '⚡ 阶段 3/3：云端实例唤醒或深度推演中...';
       pTimer.innerText = `已耗时 ${sec}s ｜ 约剩 ${remain}s`;
-      pFill.style.width = Math.min(96, 84 + (numSec - 14) * 0.35) + '%';
+      pFill.style.width = Math.min(96, 86 + (numSec - 10) * 0.3) + '%';
       pSub.innerText = '即将输出结果，请稍候...';
     }
   }, 200);
@@ -1741,6 +1761,10 @@ function setChatEnabled(enabled) {
 }
 
 window.onload = () => {
+  // 页面加载即静默唤醒云端容器 + 预热默认股票行情缓存
+  fetch('/health', { method: 'HEAD' }).catch(() => {});
+  schedulePrefetch();
+
   const savedCode = localStorage.getItem('wyckoff_code');
   if (savedCode) document.getElementById('code').value = savedCode;
   renderHistoryDropdown();
