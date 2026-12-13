@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股五维量价与百分比台阶研判终端 (V5.2.0)", version="5.2.0")
+app = FastAPI(title="A股五维量价与百分比台阶研判终端 (V5.3.0)", version="5.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +40,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "5.2.0"}
+    return {"status": "ok", "version": "5.3.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -293,37 +293,57 @@ PCT_LEVEL_SPECS = [
     (10.350, "+935%(935%台阶)")
 ]
 
-def find_trough_and_levels(df: pd.DataFrame, zigzag_pct: float = 15.0) -> Dict[str, Any]:
+def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input: str = "") -> Dict[str, Any]:
+    """
+    严格对齐改进版通达信公式：
+    1. 若 anchor_input 为 8 位日期 (如 20260409)，锁定该日（或之后最近交易日）最低价；
+    2. 若 anchor_input 为具体价格 (如 14.50)，直接锁定该价格为基准低价；
+    3. 否则执行通达信 LLVBARS(L, N) 逻辑，取近 lookback_bars 根K线内的绝对最低价，彻底杜绝未来函数漂移。
+    """
     lows = df["low"].values
     highs = df["high"].values
     closes = df["close"].values
     dates = df["trade_date"].astype(str).values
     n = len(df)
 
-    trough_idx = None
-    trough_mode = f"ZigZag({zigzag_pct:.0f}%反转确认)"
+    base_low = None
+    base_date = ""
+    bars_ago = 0
+    anchor_mode = ""
 
-    for i in range(n - 2, -1, -1):
-        cand_low = lows[i]
-        if cand_low <= 0:
-            continue
-        max_after = np.max(highs[i + 1:])
-        rally_pct = (max_after - cand_low) / cand_low * 100.0
-        if rally_pct >= zigzag_pct:
-            peak_rel = int(np.argmax(highs[i + 1:])) + i + 1
-            min_between = np.min(lows[i:peak_rel + 1])
-            if min_between >= cand_low:
-                trough_idx = i
-                break
+    clean_anchor = anchor_input.strip().replace("-", "").replace("/", "")
+    if clean_anchor:
+        # 情况 A：8位日期 YYYYMMDD
+        if len(clean_anchor) == 8 and clean_anchor.isdigit():
+            matched_indices = [i for i, d in enumerate(dates) if d.replace("-", "")[:8] >= clean_anchor]
+            if matched_indices:
+                idx = matched_indices[0]
+                base_low = float(lows[idx])
+                base_date = dates[idx]
+                bars_ago = (n - 1) - idx
+                anchor_mode = f"手动指定日期({clean_anchor})"
+        # 情况 B：直接输入基准低价数值
+        if base_low is None:
+            try:
+                val = float(anchor_input.strip())
+                if val > 0:
+                    base_low = round(val, 2)
+                    base_date = "手动设定价格"
+                    bars_ago = -1
+                    anchor_mode = f"手动指定低价({base_low}元)"
+            except ValueError:
+                pass
 
-    if trough_idx is None:
-        lookback_start = max(0, n - 60)
-        trough_idx = lookback_start + int(np.argmin(lows[lookback_start:]))
-        trough_mode = "近60周期最低点(未触发15%反转)"
-
-    base_low = float(lows[trough_idx])
-    base_date = dates[trough_idx]
-    bars_ago = (n - 1) - trough_idx
+    # 默认情况 C：严格等价通达信 LLVBARS(L, N) —— 取选定周期内的绝对最低点
+    if base_low is None:
+        eff_n = max(lookback_bars, 20)
+        start_idx = max(0, n - eff_n)
+        rel_idx = int(np.argmin(lows[start_idx:]))
+        trough_idx = start_idx + rel_idx
+        base_low = float(lows[trough_idx])
+        base_date = dates[trough_idx]
+        bars_ago = (n - 1) - trough_idx
+        anchor_mode = f"LLVBARS近{min(n, eff_n)}周期绝对大底"
 
     latest_close = float(closes[-1])
     latest_low = float(lows[-1])
@@ -361,9 +381,10 @@ def find_trough_and_levels(df: pd.DataFrame, zigzag_pct: float = 15.0) -> Dict[s
         if lv["mult"] in (0.876, 1.000, 1.035) or (0.75 * latest_close <= lv["price"] <= 1.65 * latest_close)
     ]
 
+    ago_str = f"，距今 {bars_ago} 根K线" if bars_ago >= 0 else ""
     summary_lines = [
-        f"【波段低点百分比台阶公式测算 ({trough_mode})】",
-        f"- 基准波段低点：{base_low}元（出现于 {base_date}，距今 {bars_ago} 根K线）",
+        f"【波段低点百分比台阶公式测算 ({anchor_mode})】",
+        f"- 基准波段低点：{base_low}元（{base_date}{ago_str}）",
         f"- 当前收盘累计涨幅：{cur_gain_pct}%（最新收盘 {latest_close}元）",
         f"- 紧邻下方支撑台阶：{nearest_support['label']} = {nearest_support['price']}元",
         f"- 紧邻上方压力台阶：{nearest_resistance['label']} = {nearest_resistance['price']}元",
@@ -399,7 +420,7 @@ FREQ_LABELS = {
 }
 
 @app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 60, freq: str = "d"):
+def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = ""):
     try:
         ts_code, bs_code, sina_code = normalize_code(symbol)
     except ValueError as e:
@@ -408,7 +429,8 @@ def get_wyckoff_data(symbol: str, days: int = 60, freq: str = "d"):
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
-    cache_key = (ts_code, days, freq)
+    clean_anchor = anchor.strip()
+    cache_key = (ts_code, days, freq, clean_anchor)
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -426,7 +448,18 @@ def get_wyckoff_data(symbol: str, days: int = 60, freq: str = "d"):
     is_realtime_patched = False
 
     if freq == "d":
-        lookback_cal_days = max(int(days * 1.6) + 220, 380)
+        # 若指定了更早的日期，自动扩大回溯天数以确保覆盖到该起涨日
+        extra_days = 0
+        norm_date = clean_anchor.replace("-", "").replace("/", "")
+        if len(norm_date) == 8 and norm_date.isdigit():
+            try:
+                anchor_dt = datetime.strptime(norm_date, "%Y%m%d").replace(tzinfo=BJ_TZ)
+                diff_cal = (end_dt - anchor_dt).days
+                if diff_cal > 0:
+                    extra_days = diff_cal + 30
+            except ValueError:
+                pass
+        lookback_cal_days = max(int(days * 1.6) + 220, 420, extra_days)
         start_dt = end_dt - timedelta(days=lookback_cal_days)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         if TUSHARE_TOKEN:
@@ -479,7 +512,7 @@ def get_wyckoff_data(symbol: str, days: int = 60, freq: str = "d"):
     df["obv"] = ((direction * df["vol"]).cumsum() / 10000.0).round(2)
     df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
 
-    # 1. 宏观拐点骨架（日线取用户所选周期与180日的较大值，确保大局不丢）
+    # 1. 宏观拐点骨架（日线取用户所选周期与180日的较大值）
     macro_lookback = max(days, 180) if freq == "d" else 150
     macro_block = extract_macro_swings(
         df,
@@ -487,11 +520,11 @@ def get_wyckoff_data(symbol: str, days: int = 60, freq: str = "d"):
         zigzag_pct=8.0 if freq == "d" else 3.0
     )
 
-    # 2. 计算百分比台阶线
-    zz_pct = 15.0 if freq == "d" else 5.0
-    pct_info = find_trough_and_levels(df, zigzag_pct=zz_pct)
+    # 2. 严格按 LLVBARS(L, N) 或指定基准锚点计算百分比台阶线（短周期自动扩展至至少120日找大底，避免抓到半山腰）
+    pct_lookback = max(days, 120) if freq == "d" else max(days, 80)
+    pct_info = compute_pct_levels(df, lookback_bars=pct_lookback, anchor_input=clean_anchor)
 
-    # 3. 避免超长CSV塞爆模型上下文：微观CSV固定提供最核心的近 20～25 根K线（防止token超限截断）
+    # 3. 微观CSV固定提供最近 20～25 根K线（防止token过长截断）
     micro_bars = min(max(days, 20), 25) if freq == "d" else min(days, 30)
     df_recent = df.tail(micro_bars).copy()
     cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "obv", "obv_ma10", "ma20", "ma50"]
@@ -556,7 +589,7 @@ DUAL_OUTPUT_SPEC = f"""
 - 包含：
   1. **一句话核心结论**：当前在哪个百分比台阶附近博弈、结合大周期是真突破还是诱多、散户该怎么应对。
   2. **五维核心要点速览**：用 5 条简短大白话概括：
-     - ① 百分比台阶线信号（站上/回踩哪条线，距离低点涨幅）
+     - ① 百分比台阶线信号（基于锚定大底的站上/回踩哪条线，累计涨幅）
      - ② 威科夫主力动作（吸筹/洗盘/诱多）
      - ③ OBV资金真伪（对比宏观波峰是否同步新高或顶背离）
      - ④ 道氏高低点趋势（基于宏观拐点序列）
@@ -574,8 +607,9 @@ DUAL_OUTPUT_SPEC = f"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
-    days: int = 60
+    days: int = 120
     freq: str = "d"
+    anchor: str = ""
     question: str = ""
     code: str = ""
 
@@ -585,7 +619,7 @@ def analyze_stock(req: AnalyzeReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     
-    data = get_wyckoff_data(req.symbol, req.days, req.freq)
+    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
     lb = data["latest_bar"]
     pct_block = data["pct_info"]["prompt_block"]
     macro_block = data["macro_block"]
@@ -631,7 +665,9 @@ def analyze_stock(req: AnalyzeReq):
 
 class ChatReq(BaseModel):
     symbol: str
+    days: int = 120
     freq: str = "d"
+    anchor: str = ""
     code: str = ""
     messages: List[Dict[str, str]]
 
@@ -643,11 +679,11 @@ def chat_followup(req: ChatReq):
     
     latest_snippet = ""
     try:
-        fresh_data = get_wyckoff_data(req.symbol, days=20, freq=req.freq)
+        fresh_data = get_wyckoff_data(req.symbol, days=req.days, freq=req.freq, anchor=req.anchor)
         lb = fresh_data["latest_bar"]
         pct_block = fresh_data["pct_info"]["prompt_block"]
         latest_snippet = (
-            f"\n\n【同步最新20根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
+            f"\n\n【同步最新{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
             f"{pct_block}\n"
             f"【追问回答铁律】本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话结合最新百分比台阶线信号直接回答用户问题，给出明确买卖价位，并在末尾更新紧凑的{ACTION_CARD_SPEC}"
@@ -684,6 +720,7 @@ def index_page():
   .badge { font-size: 0.72rem; background: #1e3a8a; color: #93c5fd; padding: 2px 8px; border-radius: 999px; font-weight: normal; }
   .card { background: #1e293b; padding: 12px 14px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
   .control-grid { display: grid; grid-template-columns: 140px 1fr 160px 140px; gap: 8px; margin-bottom: 8px; }
+  .sub-inputs { display: grid; grid-template-columns: 230px 1fr; gap: 8px; }
   input, select, button { min-height: 42px; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; touch-action: manipulation; width: 100%; min-width: 0; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; white-space: nowrap; }
   button:hover { background: #0369a1; }
@@ -731,6 +768,7 @@ def index_page():
     .control-grid { grid-template-columns: 1fr 1fr; }
     #timeframe { grid-column: 1 / -1; }
     #btn { grid-column: 1 / -1; }
+    .sub-inputs { grid-template-columns: 1fr; }
     .history-bar { grid-template-columns: 1fr 1fr 1fr; }
     .history-bar select { grid-column: 1 / -1; }
   }
@@ -739,18 +777,18 @@ def index_page():
 <body>
   <h1>
     <span>📈 A股五维量价与百分比台阶研判终端</span>
-    <span class="badge">双视野融合 · 实时拼接 · 百分比台阶线</span>
+    <span class="badge">LLVBARS大底锚定 · 双视野融合 · 实时拼接</span>
   </h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如600519)" value="600519">
       <select id="timeframe">
         <optgroup label="── 黄金推荐周期 (融合半年波段大局) ──">
-          <option value="d:60" selected>近 60 交易日 (季度波段·推荐)</option>
-          <option value="d:120">近 120 交易日 (半年结构·推荐)</option>
+          <option value="d:120" selected>近 120 交易日 (半年绝对大底·推荐)</option>
+          <option value="d:60">近 60 交易日 (季度结构·默认120底)</option>
           <option value="d:250">近 250 交易日 (年线大浪背景)</option>
         </optgroup>
-        <optgroup label="── 短线微观盯盘 (附带半年拐点骨架) ──">
+        <optgroup label="── 短线微观盯盘 (自动锁120日大底) ──">
           <option value="d:3">近 3 交易日 (超短异动)</option>
           <option value="d:5">近 5 交易日 (周线微观量价)</option>
           <option value="d:10">近 10 交易日 (双周启动验证)</option>
@@ -764,7 +802,10 @@ def index_page():
       <input id="code" type="password" placeholder="访问密码">
       <button id="btn" onclick="startAnalysis()">开始五维研判</button>
     </div>
-    <input id="question" type="text" placeholder="可选：补充关注点（如：成本1480被套怎么办？或刚站上16%台阶能追吗？）">
+    <div class="sub-inputs">
+      <input id="anchor" type="text" placeholder="可选起涨基准: 日期20260409 或 价格">
+      <input id="question" type="text" placeholder="可选关注点（如：成本1480被套怎么办？或刚站上16%台阶能追吗？）">
+    </div>
     
     <div class="history-bar">
       <select id="history-select" onchange="loadSelectedHistory()">
@@ -783,7 +824,7 @@ def index_page():
       <div class="guide-grid">
         <div class="guide-item">
           <strong>1. 百分比台阶线（抓关键阻力支撑）</strong>
-          <span>自动锚定波段最低点，算出 <b>03%/16%/25%/34%/50%/67%/87%/128%...</b> 等黄金台阶与 <b>0.876</b> 止损线。<b>放量收盘站上台阶线</b>为突破进场信号；<b>缩量回踩台阶线不破</b>为低吸买点；冲高回落收盘跌回线下则警惕假突破。</span>
+          <span>严格对齐 <b>LLVBARS</b> 周期大底（也可手动填起涨日如 20260409 锁定），算出 <b>03%/16%/25%/34%/50%/67%/87%/128%...</b> 等台阶与 <b>0.876</b> 止损线。<b>放量收盘站上台阶线</b>为突破买点；<b>缩量回踩台阶线不破</b>为低吸买点。</span>
         </div>
         <div class="guide-item">
           <strong>2. 威科夫量价（抓主力意图）</strong>
@@ -817,7 +858,7 @@ def index_page():
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div id="progress-sub" class="progress-sub">正在融合宏观波段拐点、17级百分比价格线、5日量比与OBV能量潮...</div>
+    <div id="progress-sub" class="progress-sub">正在锚定周期绝对大底、计算17级百分比价格线、5日量比与OBV能量潮...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -843,6 +884,8 @@ let chatHistory = [];
 let currentSymbol = "";
 let currentDisplayTitle = "";
 let currentFreq = "d";
+let currentDays = 120;
+let currentAnchor = "";
 let currentRecordId = null;
 let timerInterval = null;
 let proPanelCounter = 0;
@@ -880,7 +923,7 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步实时快照、提取半年拐点与百分比台阶...';
+      pStage.innerText = '📡 阶段 1/3：同步实时快照、锚定大底与百分比台阶...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在测算 03%/16%/25%/34%/50% 等百分比线与 5日量比、OBV...';
@@ -987,7 +1030,7 @@ function renderHistoryDropdown() {
     }).join('');
 }
 
-function upsertCurrentRecord(symbol, displayTitle, freq, days, dataSource, latestDate, latestClose, pctBanner, messages) {
+function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, messages) {
   const records = getRecords();
   const nowStr = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   if (!currentRecordId) {
@@ -1000,6 +1043,7 @@ function upsertCurrentRecord(symbol, displayTitle, freq, days, dataSource, lates
     displayTitle,
     freq,
     days,
+    anchor: anchor || "",
     dataSource,
     latestDate,
     latestClose,
@@ -1026,9 +1070,12 @@ function loadSelectedHistory() {
   currentSymbol = rec.symbol;
   currentDisplayTitle = rec.displayTitle || rec.symbol;
   currentFreq = rec.freq || 'd';
+  currentDays = rec.days || 120;
+  currentAnchor = rec.anchor || "";
   chatHistory = rec.messages;
 
   document.getElementById('symbol').value = rec.symbol.split('.')[0];
+  document.getElementById('anchor').value = currentAnchor;
   const tfSelect = document.getElementById('timeframe');
   const targetVal = `${currentFreq}:${rec.days}`;
   if ([...tfSelect.options].some(o => o.value === targetVal)) {
@@ -1143,6 +1190,7 @@ async function startAnalysis() {
   const tfVal = document.getElementById('timeframe').value;
   const [freq, daysStr] = tfVal.split(':');
   const days = parseInt(daysStr);
+  const anchor = document.getElementById('anchor').value.trim();
   const question = document.getElementById('question').value.trim();
   const code = document.getElementById('code').value.trim();
   const btn = document.getElementById('btn');
@@ -1162,6 +1210,8 @@ async function startAnalysis() {
   currentSymbol = symbol;
   currentDisplayTitle = symbol;
   currentFreq = freq;
+  currentDays = days;
+  currentAnchor = anchor;
   setChatEnabled(false);
   statusWrap.style.display = 'none';
   pctRuler.style.display = 'none';
@@ -1171,7 +1221,7 @@ async function startAnalysis() {
     const resp = await fetch('/api/analyze', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol, days, freq, question, code })
+      body: JSON.stringify({ symbol, days, freq, anchor, question, code })
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || '请求失败');
@@ -1190,7 +1240,7 @@ async function startAnalysis() {
       { role: 'user', content: data.init_prompt },
       { role: 'assistant', content: data.analysis }
     ];
-    upsertCurrentRecord(data.symbol, currentDisplayTitle, data.freq, days, data.data_source, data.latest_date, data.latest_close, data.pct_banner, chatHistory);
+    upsertCurrentRecord(data.symbol, currentDisplayTitle, data.freq, days, anchor, data.data_source, data.latest_date, data.latest_close, data.pct_banner, chatHistory);
     appendMessage('assistant', data.analysis);
     setChatEnabled(true);
     document.getElementById('followup-input').focus();
@@ -1209,6 +1259,7 @@ async function sendFollowup() {
   const input = document.getElementById('followup-input');
   const sendBtn = document.getElementById('send-btn');
   const code = document.getElementById('code').value.trim();
+  const anchor = document.getElementById('anchor').value.trim();
   const text = input.value.trim();
 
   if (!text || chatHistory.length === 0 || !currentSymbol) return;
@@ -1225,7 +1276,7 @@ async function sendFollowup() {
     const resp = await fetch('/api/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol: currentSymbol, freq: currentFreq, code, messages: chatHistory })
+      body: JSON.stringify({ symbol: currentSymbol, days: currentDays, freq: currentFreq, anchor, code, messages: chatHistory })
     });
     const data = await resp.json();
     if (!resp.ok) throw new Error(data.detail || '追问失败');
@@ -1236,7 +1287,7 @@ async function sendFollowup() {
     const records = getRecords();
     const existing = records.find(r => r.id === currentRecordId);
     if (existing) {
-      upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, existing.dataSource, existing.latestDate, existing.latestClose, existing.pctBanner, chatHistory);
+      upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, anchor, existing.dataSource, existing.latestDate, existing.latestClose, existing.pctBanner, chatHistory);
     }
 
     appendMessage('assistant', data.reply, true, `本轮同步最新实时K线与百分比台阶推演耗时 ${data.elapsed_sec}s`);
