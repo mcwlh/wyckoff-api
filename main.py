@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.2.4")
+app = FastAPI(title="A股研判终端", version="6.3.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -46,7 +46,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.2.4"}
+    return {"status": "ok", "version": "6.3.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -925,7 +925,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v624")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v630")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -1093,10 +1093,12 @@ DUAL_OUTPUT_SPEC = f"""
 【严格双段输出格式要求】
 注意：所有历史与最新数据均已严格处理为**前复权价格**，你输出的所有价位必须严格基于前复权数据。
 【重要空间逻辑铁律】：任何价格**高于**最新收盘价的台阶线，只能称为**上方压力**；任何价格**低于或等于**最新收盘价的台阶线，才能称为**下方支撑**！严禁把高于当前价的台阶写成支撑！
+【去重与精简铁律】：决策线、牛熊线、当天分数、五天前分数、量能（5日/89日均量线）已在页面顶部状态栏完整展示，**不要**在第二部分（大白话速览）中再次单列模块重复罗列，也**不要**输出「五维核心要点速览」模块，避免与专业拆解冲突！
+
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
-第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量价与逐日/逐K线深度研判（全前复权）】
-- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
+第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量化与逐日/逐K线深度拆解（全前复权）】
+- 面向专业操盘手，直接展开深度量化拆解（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
   1. **百分比台阶线、牛熊线与决策线博弈及近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线、牛熊分界线及半年顶格量决策线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
@@ -1105,24 +1107,11 @@ DUAL_OUTPUT_SPEC = f"""
 ===PRO_DETAIL===
 
 第二部分（放在 `===PRO_DETAIL===` 之后）：【大白话速览与交易参考卡】
-- 必须说通俗大白话！结合【宏观大局视野】定方向，结合【通达信TROUGHBARS(45)百分比台阶线】【牛熊线】【决策线】与【近期K线明细】定短线买卖点！
-- 必须完整包含以下 5 个模块（**缺一不可**）：
+- 必须精简直白，与上方专业拆解结论严格一致，**严禁**重复单列“牛熊线/决策线/当天分数/五天前分数/量能”观测块，**严禁**输出“五维核心要点速览”，**仅包含以下 3 个核心模块**：
   1. **一句话核心结论**：当前在哪个前复权百分比台阶、牛熊线与决策线附近博弈、结合大周期与量能是真突破还是诱多、散户该怎么应对。
-  2. **核心五合一观测指标（牛熊线 · 决策线 · 当天分数 · 五天前分数 · 量能）**：
-     - 严格将这 5 项集中放在同一板块内清晰展示：
-       * **🐂🐻 牛熊线(1.06×AHC22)**：输出前复权价位(元)、当前收盘处于线上还是线下及差值百分比（几个点）。
-       * **🧭 决策线(半年顶格量收盘价)**：输出前复权价位(元)、顶格量出现日期及距今K线数、当前是否满足 `C >= 决策线` 及差值百分比（几个点）。
-       * **🎯 均线方向评分(100分制)**：直接并列展示 **当天分数：XX分** ｜ **五天前分数：XX分**（不要写 vs，附各均线得分明细）。
-       * **📊 量能双均线观测**：输出最新成交量（万股），明确判断**是否达到 5日/5周期均量线**（附倍数与差值）以及**是否达到 89日/89周期均量线**（附倍数与差值）。
-  3. **当前区间百分比台阶线对照表（严格区分下方支撑与上方压力）**：
+  2. **当前区间百分比台阶线对照表（严格区分下方支撑与上方压力）**：
      - 注明当前基准低价（含 `中间层基准` 与 `翻倍线` 价位），并严格分清方向：先列**上方压力台阶**（价格 > 当前收盘价，写明`台阶名称 + 前复权价 + 距该压力还差几个点`），再列**下方支撑台阶**（价格 <= 当前收盘价，写明`台阶名称 + 前复权价 + 当前价高于该支撑几个点`），并明确标出**唯一紧邻上方压力**与**唯一紧邻下方支撑**。
-  4. **五维核心要点速览**：用 5 条简短大白话概括：
-     - ① 百分比台阶线、牛熊线与决策线信号
-     - ② 威科夫主力动作与量能配合（吸筹/洗盘/诱多）
-     - ③ OBV资金真伪（对比宏观波峰是否同步新高或顶背离）
-     - ④ 道氏高低点趋势（基于前复权宏观拐点序列）
-     - ⑤ 波浪动力位置（基于前复权宏观拐点序列）
-  5. {ACTION_CARD_SPEC}"""
+  3. {ACTION_CARD_SPEC}"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
@@ -1161,12 +1150,12 @@ def analyze_stock(req: AnalyzeReq):
 {data['ohlcv_csv']}
 
 最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于通达信TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，集中展示牛熊线、决策线、当天分数、五天前分数及5日/89日均量线观测，给出买卖参考'}
+用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于通达信TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。牢记空间逻辑铁律：高于当前收盘价的台阶只能叫压力，低于或等于当前收盘价的台阶才能叫支撑，绝不混淆！牛熊线、决策线、当天分数、五天前分数（不写vs）、量能（5日/89日均量线）集中放在一起展示。"},
+        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。牢记空间逻辑铁律：高于当前收盘价的台阶只能叫压力，低于或等于当前收盘价的台阶才能叫支撑，绝不混淆！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，第二部分大白话速览中绝不重复罗列，也绝不输出五维核心要点速览，仅保留一句话核心结论、当前区间百分比台阶线对照表、大白话交易参考卡。"},
         {"role": "user", "content": init_prompt}
     ]
     result_text = call_zhipu(messages, max_tokens=2600)
@@ -1237,20 +1226,19 @@ def chat_followup(req: ChatReq):
             f"{fresh_data['ohlcv_csv']}\n"
             f"{pct_block}\n"
             f"{core_obs['prompt_text']}\n"
-            f"【追问回答铁律】所有价格严格以前复权为准！低于当前价才是支撑，高于当前价只能叫压力！本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话直接回答用户问题，并必须包含：\n"
-            f"1) **核心五合一观测指标**（牛熊线、决策线、当天分数、五天前分数（不写vs）、5日/89日均量线达标情况集中放一块展示）；\n"
-            f"2) 当前启用基准下的**百分比台阶线明细**（严格区分下方支撑与上方压力，附对应前复权价格及当前差值百分比几个点）；\n"
-            f"3) 末尾更新紧凑的{ACTION_CARD_SPEC}"
+            f"【追问回答铁律】所有价格严格以前复权为准！低于当前价才是支撑，高于当前价只能叫压力！本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，请勿重复单列罗列；只用通俗直白的大白话直接回答用户问题，并包含：\n"
+            f"1) 当前启用基准下的**百分比台阶线对照表**（严格区分下方支撑与上方压力，附对应前复权价格及当前差值百分比几个点）；\n"
+            f"2) 末尾更新紧凑的{ACTION_CARD_SPEC}"
         )
     except Exception:
-        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并集中展示牛熊线、决策线、当天分数、五天前分数、量能，列出严格区分支撑与压力的台阶线及差值几个点，并在末尾更新{ACTION_CARD_SPEC}）"
+        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并列出严格区分支撑与压力的台阶线及差值几个点，并在末尾更新{ACTION_CARD_SPEC}）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。严禁把高于当前价的台阶线写成支撑！回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答，将牛熊线、决策线、当天分数、五天前分数（不写vs）、5日/89日均量线集中放在一块展示，列出严格区分支撑与压力的百分比台阶线（附价格及当前差值几个点），以及买卖止损价位卡。"}
+        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。严禁把高于当前价的台阶线写成支撑！回答用户追问时，绝对不要重复输出专业版逐日拆解，也不要重复罗列顶部状态栏已有的牛熊线/决策线/分数/量能明细，只给通俗易懂的直接解答，列出严格区分支撑与压力的百分比台阶线对照表（附价格及当前差值几个点），以及买卖止损价位卡。"}
     ] + patched_messages
 
     reply = call_zhipu(full_messages, max_tokens=1450)
@@ -1326,12 +1314,12 @@ def index_page():
   .msg-box { margin-bottom: 12px; padding: 12px 14px; border-radius: 10px; }
   .msg-ai { background: #1e293b; border-left: 3px solid #38bdf8; }
   .msg-user { background: #172554; border-right: 3px solid #60a5fa; margin-left: 20px; }
-  .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px dashed #334155; }
-  .msg-role { font-size: 0.8rem; color: #94a3b8; font-weight: bold; }
-  .pro-toggle-btn { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-size: 0.82rem; min-height: 36px; padding: 6px 12px; border-radius: 6px; font-weight: bold; cursor: pointer; width: auto; }
-  .pro-toggle-btn:hover { background: #1d4ed8; color: #ffffff; }
-  .pro-panel { display: none; margin-bottom: 10px; padding: 10px 12px; background: #0f172a; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; }
-  .pro-panel-title { font-size: 0.82rem; color: #fbbf44; font-weight: bold; margin-bottom: 6px; }
+  .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed #334155; }
+  .msg-role { font-size: 0.82rem; color: #94a3b8; font-weight: bold; }
+  .pro-panel { display: block; margin-bottom: 12px; padding: 12px 14px; background: #0f172a; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; }
+  .pro-panel-title { font-size: 0.88rem; color: #fbbf44; font-weight: bold; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; }
+  .simple-panel { padding: 10px 12px; background: #162032; border: 1px solid #1e3a8a; border-left: 3px solid #38bdf8; border-radius: 8px; }
+  .simple-panel-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; }
   .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 1.0rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
   .msg-body h2:first-child, .msg-body h3:first-child { margin-top: 2px; }
   .msg-body p { margin: 4px 0; }
@@ -1521,7 +1509,6 @@ let currentAnchor = "";
 let currentAltInfo = null;
 let currentRecordId = null;
 let timerInterval = null;
-let proPanelCounter = 0;
 let batchTasks = [];
 let isBatchRunning = false;
 
@@ -1795,7 +1782,7 @@ function startTimer(isFollowup = false) {
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在测算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
     } else if (numSec <= 14.0) {
-      pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【大白话交易卡】...';
+      pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【台阶线对照及交易卡】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
       pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
       pSub.innerText = '正在交叉验证前复权宏观波段结构、台阶线支撑压力、牛熊线与决策线信号...';
@@ -1840,14 +1827,6 @@ function renderCompactMarkdown(md) {
   html = html.replace(/(<\/ul>)<br>/g, '$1');
   html = html.replace(/<br>(<ul>)/g, '$1');
   return html;
-}
-
-function toggleProPanel(panelId, btnEl) {
-  const panel = document.getElementById(panelId);
-  if (!panel) return;
-  const isHidden = panel.style.display === 'none' || panel.style.display === '';
-  panel.style.display = isHidden ? 'block' : 'none';
-  btnEl.innerText = isHidden ? '🔼 收起专业逐日分析' : '📊 点开查看专业五维+逐日分析';
 }
 
 function setChatEnabled(enabled) {
@@ -2013,7 +1992,7 @@ function exportMarkdown() {
   }
   for (let i = 1; i < chatHistory.length; i++) {
     const m = chatHistory[i];
-    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 💡 大白话速览与交易参考卡（全前复权）\n');
+    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 💡 台阶线对照与交易参考卡（全前复权）\n');
     md += m.role === 'user' ? `## 🧑‍💻 追问\n${cleanText}\n\n---\n\n` : `## 🤖 研判结论\n${cleanText}\n\n---\n\n`;
   }
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
@@ -2049,23 +2028,20 @@ function appendMessage(role, rawText, autoScroll = true, footerNote = "") {
       simplePart = rawText;
     }
 
-    proPanelCounter += 1;
-    const panelId = `pro-panel-${proPanelCounter}`;
-    const toggleBtnHtml = proPart
-      ? `<button class="pro-toggle-btn" onclick="toggleProPanel('${panelId}', this)">📊 点开查看专业五维+逐日分析</button>`
-      : '';
     const proPanelHtml = proPart
-      ? `<div id="${panelId}" class="pro-panel"><div class="pro-panel-title">🔬 专业五维量化与逐日/逐K线深度拆解（全前复权）</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
+      ? `<div class="pro-panel"><div class="pro-panel-title">🔬 专业五维量化与逐日/逐K线深度拆解（全前复权）</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
+      : '';
+    const simplePanelHtml = simplePart
+      ? `<div class="simple-panel"><div class="simple-panel-title">📐 区间百分比台阶线对照与交易参考卡（全前复权）</div><div class="msg-body">${renderCompactMarkdown(simplePart)}</div></div>`
       : '';
     const noteHtml = footerNote ? `<div style="font-size:0.76rem;color:#64748b;margin-top:6px;">${footerNote}</div>` : '';
 
     div.innerHTML = `
       <div class="msg-header">
-        <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（前复权）</span>
-        ${toggleBtnHtml}
+        <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（全前复权）</span>
       </div>
       ${proPanelHtml}
-      <div class="msg-body">${renderCompactMarkdown(simplePart)}</div>
+      ${simplePanelHtml}
       ${noteHtml}
     `;
   }
@@ -2273,4 +2249,4 @@ async function sendFollowup() {
 }
 </script>
 </body>
-</html>"""
+</html>
