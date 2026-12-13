@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.2.2")
+app = FastAPI(title="A股研判终端", version="6.2.3")
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,6 +24,10 @@ app.add_middleware(
 TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
+
+# 读取端前复权锁定表：key 为 (ts_code, "YYYYMMDD")，value 为要锁定的列字典
+# 示例：("600467.SH", "20240205"): {"low": 1.34}
+TDX_PRICE_LOCK: Dict[tuple, Dict[str, float]] = {}
 
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
@@ -42,7 +46,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.2.2"}
+    return {"status": "ok", "version": "6.2.3"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -53,6 +57,19 @@ def normalize_code(symbol: str):
     elif code.startswith(("8", "4", "92")):
         return f"{code}.BJ", f"bj.{code}", f"bj{code}"
     raise ValueError(f"无法识别的A股代码格式: {symbol}")
+
+def lock_tdx_prices(df: pd.DataFrame, ts_code: str) -> pd.DataFrame:
+    if df.empty or not TDX_PRICE_LOCK:
+        return df
+    df = df.copy()
+    for (code, tdate), overrides in TDX_PRICE_LOCK.items():
+        if code == ts_code:
+            mask = df["trade_date"].astype(str) == str(tdate)
+            if mask.any():
+                for col, val in overrides.items():
+                    if col in df.columns:
+                        df.loc[mask, col] = float(val)
+    return df
 
 def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
     try:
@@ -76,10 +93,10 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
                 return {
                     "name": name,
                     "trade_date": trade_date,
-                    "open": round(open_p, 2),
-                    "high": round(high_p, 2),
-                    "low": round(low_p, 2),
-                    "close": round(close_p, 2),
+                    "open": round(open_p, 4),
+                    "high": round(high_p, 4),
+                    "low": round(low_p, 4),
+                    "close": round(close_p, 4),
                     "vol": vol_hand * 100.0,
                     "amount": amount_wan * 10000.0,
                     "pct_chg": pct_chg,
@@ -111,10 +128,10 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
                     return {
                         "name": name,
                         "trade_date": trade_date,
-                        "open": round(open_p, 2),
-                        "high": round(high_p, 2),
-                        "low": round(low_p, 2),
-                        "close": round(close_p, 2),
+                        "open": round(open_p, 4),
+                        "high": round(high_p, 4),
+                        "low": round(low_p, 4),
+                        "close": round(close_p, 4),
                         "vol": vol_shares,
                         "amount": amount_yuan,
                         "pct_chg": pct_chg,
@@ -151,6 +168,7 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
 def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     """
     与通达信客户端 100% 同源的前复权日线接口（fqt=1，精确除权除息乘法前复权）
+    读取端保留 4 位小数做内部计算，减少低价股四舍五入进位偏差
     """
     code_num, suffix = ts_code.split(".")
     secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
@@ -159,8 +177,8 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
         "secid": secid,
         "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-        "klt": "101",  # 日K
-        "fqt": "1",    # 1 = 前复权（与通达信前复权完全一致）
+        "klt": "101",
+        "fqt": "1",
         "beg": start_date,
         "end": end_date,
         "lmt": "10000"
@@ -198,8 +216,9 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
         raise RuntimeError("东方财富前复权日线解析为空")
 
     df = df[df["vol"] > 0].sort_values("trade_date").reset_index(drop=True)
-    for col in ["open", "high", "low", "close", "pct_chg"]:
-        df[col] = df[col].round(2)
+    for col in ["open", "high", "low", "close"]:
+        df[col] = df[col].round(4)
+    df["pct_chg"] = df["pct_chg"].round(2)
     return df[["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]]
 
 def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
@@ -242,7 +261,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
 
     ratio = df["adj_factor"] / latest_factor
     for col in ["open", "high", "low", "close"]:
-        df[col] = (df[col] * ratio).round(2)
+        df[col] = (df[col] * ratio).round(4)
 
     df["pct_chg"] = df["pct_chg"].round(2)
     df["vol"] = df["vol"] * 100.0
@@ -284,8 +303,9 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str 
             df = df[df["vol"] > 0].reset_index(drop=True)
             if freq != "d":
                 df["pct_chg"] = (df["close"].pct_change().fillna(0) * 100).round(2)
-            for col in ["open", "high", "low", "close", "pct_chg"]:
-                df[col] = df[col].round(2)
+            for col in ["open", "high", "low", "close"]:
+                df[col] = df[col].round(4)
+            df["pct_chg"] = df["pct_chg"].round(2)
             return df
         finally:
             bs.logout()
@@ -345,11 +365,7 @@ def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, An
 
 def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
     """
-    100% 严格复现通达信底层 ZIG(L, 45) + TROUGHBARS(L, 45, 1) 算法：
-    - 使用 float32 单精度与容差对齐通达信浮点数边界（解决 44.999% 临界漏判）
-    - 完整记录所有波谷（包含已确认反弹>=45%的波谷与当前下行段已创出的极低点）
-    - 当存在“当前未确认波谷（当前下行段最低点，即 TROUGHBARS=0 所在点）”与“上一个已确认波谷”时，
-      通达信公式 `最低:=TROUGHBARS(L,45,1); 低价:=REF(L, BARSLAST(最低=0));` 永远锁定最近一次触发 `最低=0` 的波谷低点。
+    100% 严格复现通达信底层 ZIG(L, 45) + TROUGHBARS(L, 45, 1) 算法
     """
     lows = df["low"].astype(np.float32).values
     dates = df["trade_date"].astype(str).values
@@ -357,11 +373,8 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
     if n < 2:
         return None
 
-    # 通达信单精度浮点临界保护容差
     pct_thresh = float(zigzag_pct) - 1e-3
 
-    # 标准通达信 ZIG(L, N) 状态机
-    # 状态: 0=初始待定, 1=上升寻峰(当前已确认最后一个波谷), -1=下降寻谷(当前已确认最后一个波峰)
     troughs: List[Dict[str, Any]] = []
     state = 0
     cand_min_idx = 0
@@ -385,7 +398,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
             up_from_min = (v - cand_min_val) / cand_min_val * 100.0 if cand_min_val > 0 else 0.0
             dn_from_max = (cand_max_val - v) / cand_max_val * 100.0 if cand_max_val > 0 else 0.0
 
-            # 通达信首段转折：先触发哪个方向的 >= N%，即确认起点极值
             if up_from_min >= pct_thresh and cand_min_idx < i:
                 troughs.append({
                     "idx": cand_min_idx,
@@ -402,7 +414,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_idx = i
                 ext_val = v
         elif state == 1:
-            # 上升浪寻顶：新高继续推高波峰；若从波峰回撤 >= N%，确认波峰，转入下降浪寻谷
             if v >= ext_val:
                 ext_val = v
                 ext_idx = i
@@ -411,7 +422,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_val = v
                 ext_idx = i
         elif state == -1:
-            # 下降浪寻底：新低继续下探波谷；若从波谷反弹 >= N%，确认该波谷，转入上升浪寻顶
             if v <= ext_val:
                 ext_val = v
                 ext_idx = i
@@ -427,8 +437,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_val = v
                 ext_idx = i
 
-    # 末段未闭合分支：通达信 ZIG 末段总是连接到当前段的极值点
-    # 若当前正处于下降浪(state == -1)，则当前极低点 ext_idx 就是最新波谷（TROUGHBARS=0）
     if state == -1:
         troughs.append({
             "idx": ext_idx,
@@ -461,9 +469,9 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     dates = sub["trade_date"].astype(str).values
     pivots = find_zigzag_pivots(sub, zigzag_pct=zigzag_pct)
 
-    period_high = float(np.max(highs))
+    period_high = round(float(np.max(highs)), 2)
     period_high_date = dates[int(np.argmax(highs))]
-    period_low = float(np.min(lows))
+    period_low = round(float(np.min(lows)), 2)
     period_low_date = dates[int(np.argmin(lows))]
 
     label_map = {"L": "波谷(L)", "H": "波峰(H)", "L_CUR": "当前探底(L)", "H_CUR": "当前冲高(H)"}
@@ -473,7 +481,7 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     ]
     if pivots:
         recent_swings = pivots[-8:]
-        seq_str = " → ".join([f"{label_map.get(p['type'], p['type'])} {p['date']} 价{p['price']}(OBV={p['obv']})" for p in recent_swings])
+        seq_str = " → ".join([f"{label_map.get(p['type'], p['type'])} {p['date']} 价{round(float(p['price']), 2)}(OBV={p['obv']})" for p in recent_swings])
         lines.append(f"- 道氏/波浪核心拐点序列(前复权)：{seq_str}")
     return "\n".join(lines)
 
@@ -573,10 +581,10 @@ def compute_pct_levels(
     dates = df["trade_date"].astype(str).values
     n = len(df)
 
-    latest_close = float(closes[-1])
-    latest_low = float(lows[-1])
-    latest_high = float(highs[-1])
-    prev_close = float(closes[-2]) if n >= 2 else latest_close
+    latest_close = round(float(closes[-1]), 2)
+    latest_low = round(float(lows[-1]), 2)
+    latest_high = round(float(highs[-1]), 2)
+    prev_close = round(float(closes[-2]), 2) if n >= 2 else latest_close
 
     trough_res = find_tdx_troughbars_low(df, zigzag_pct=trough_pct)
     if trough_res is not None:
@@ -618,7 +626,7 @@ def compute_pct_levels(
                 matched_indices = [i for i, d in enumerate(dates) if d.replace("-", "")[:8] >= clean_anchor]
                 if matched_indices:
                     idx = matched_indices[0]
-                    base_low = float(lows[idx])
+                    base_low = round(float(lows[idx]), 2)
                     base_date = dates[idx]
                     bars_ago = (n - 1) - idx
                     anchor_mode = f"手动指定日期({clean_anchor}·前复权)"
@@ -753,12 +761,12 @@ def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
     bars_ago = (len(sub) - 1) - peak_pos
 
     peak_row = sub.iloc[peak_pos]
-    juece_price = float(peak_row["close"])
+    juece_price = round(float(peak_row["close"]), 2)
     peak_date = str(peak_row["trade_date"])
     peak_vol_wan = round(max_vol / 10000.0, 2)
 
-    cur_close = float(df.iloc[-1]["close"])
-    prev_close = float(df.iloc[-2]["close"]) if n >= 2 else cur_close
+    cur_close = round(float(df.iloc[-1]["close"]), 2)
+    prev_close = round(float(df.iloc[-2]["close"]), 2) if n >= 2 else cur_close
     is_above = cur_close >= juece_price
     diff_pct = round((cur_close - juece_price) / juece_price * 100.0, 2) if juece_price > 0 else 0.0
     sign = "+" if diff_pct > 0 else ""
@@ -785,10 +793,10 @@ def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
 
 def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
     latest = df.iloc[-1]
-    cur_close = float(latest["close"])
-    cur_low = float(latest["low"])
-    cur_high = float(latest["high"])
-    prev_close = float(df.iloc[-2]["close"]) if len(df) >= 2 else cur_close
+    cur_close = round(float(latest["close"]), 2)
+    cur_low = round(float(latest["low"]), 2)
+    cur_high = round(float(latest["high"]), 2)
+    prev_close = round(float(df.iloc[-2]["close"]), 2) if len(df) >= 2 else cur_close
 
     cur_vol = float(latest["vol"]) if pd.notna(latest["vol"]) else 0.0
     ma5_vol = float(latest["vol_ma5"]) if pd.notna(latest["vol_ma5"]) else 0.0
@@ -924,7 +932,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v622")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v623")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -946,14 +954,12 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         df = None
         source = ""
 
-        # 第1优先级：东方财富同源精准前复权（fqt=1，与通达信前复权价分毫不差）
         try:
             df = fetch_from_eastmoney_tdx(ts_code, s_str, e_str)
             source = "通达信同源前复权"
         except Exception:
             df = None
 
-        # 第2优先级：Tushare 前复权兜底
         if df is None and TUSHARE_TOKEN:
             try:
                 df = fetch_from_tushare(ts_code, s_str, e_str)
@@ -961,7 +967,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
             except Exception:
                 df = None
 
-        # 第3优先级：Baostock 前复权兜底
         if df is None:
             try:
                 df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
@@ -994,6 +999,9 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
             df = fetch_from_baostock(bs_code, s_str, e_str, freq=freq)
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"分钟级前复权行情获取失败: {str(e2)}")
+
+    # 读取端统一执行通达信复权校准/锁定（下游所有指标与台阶线自动联动）
+    df = lock_tdx_prices(df, ts_code)
 
     df = compute_ma_trend_score(df)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
@@ -1029,6 +1037,9 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
 
     micro_bars = min(max(days, 20), 25) if freq == "d" else min(days, 30)
     df_recent = df.tail(micro_bars).copy()
+    for col in ["open", "high", "low", "close"]:
+        df_recent[col] = df_recent[col].round(2)
+
     cols_out = [
         "trade_date", "open", "high", "low", "close", "pct_chg",
         "vol", "vol_ratio", "vol_ratio89", "ma_score", "niuxiong", "obv", "obv_ma10", "ma20", "ma50"
@@ -2270,4 +2281,4 @@ async function sendFollowup() {
 }
 </script>
 </body>
-</html>"""
+</html>
