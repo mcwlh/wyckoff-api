@@ -1,5 +1,6 @@
 import os
 import time
+import threading
 import requests
 import pandas as pd
 import numpy as np
@@ -11,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.0.1")
+app = FastAPI(title="A股研判终端", version="6.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,6 +27,7 @@ ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
+BS_LOCK = threading.Lock()
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -40,7 +42,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.0.1"}
+    return {"status": "ok", "version": "6.2.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -128,20 +130,22 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
         return rt_quote["name"]
     if ts_code in NAME_CACHE:
         return NAME_CACHE[ts_code]
-    try:
-        lg = bs.login()
-        if lg.error_code == '0':
-            rs = bs.query_stock_basic(code=bs_code)
-            while (rs.error_code == '0') & rs.next():
-                row = rs.get_row_data()
-                if len(row) > 1 and row[1].strip():
-                    name = row[1].strip()
-                    NAME_CACHE[ts_code] = name
+    with BS_LOCK:
+        try:
+            lg = bs.login()
+            if lg.error_code == '0':
+                try:
+                    rs = bs.query_stock_basic(code=bs_code)
+                    while (rs.error_code == '0') & rs.next():
+                        row = rs.get_row_data()
+                        if len(row) > 1 and row[1].strip():
+                            name = row[1].strip()
+                            NAME_CACHE[ts_code] = name
+                            return name
+                finally:
                     bs.logout()
-                    return name
-            bs.logout()
-    except Exception:
-        pass
+        except Exception:
+            pass
     return ""
 
 def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
@@ -154,7 +158,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,open,high,low,close,vol,amount,pct_chg"
     }
-    resp = requests.post(url, json=payload_daily, timeout=8).json()
+    resp = requests.post(url, json=payload_daily, timeout=10).json()
     if resp.get("code") != 0 or not resp.get("data", {}).get("items"):
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
     df = pd.DataFrame(resp["data"]["items"], columns=resp["data"]["fields"])
@@ -165,7 +169,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,adj_factor"
     }
-    resp_adj = requests.post(url, json=payload_adj, timeout=8).json()
+    resp_adj = requests.post(url, json=payload_adj, timeout=10).json()
     if resp_adj.get("code") != 0 or not resp_adj.get("data", {}).get("items"):
         raise RuntimeError("Tushare 复权因子获取失败，回退至 Baostock 前复权源")
 
@@ -193,43 +197,44 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str = "d") -> pd.DataFrame:
     s_fmt = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
     e_fmt = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:]}"
-    lg = bs.login()
-    if lg.error_code != '0':
-        raise RuntimeError(f"Baostock 登录失败: {lg.error_msg}")
-    try:
-        if freq == "d":
-            fields = "date,open,high,low,close,volume,amount,pctChg"
-        else:
-            fields = "date,time,open,high,low,close,volume,amount"
-        rs = bs.query_history_k_data_plus(
-            bs_code, fields,
-            start_date=s_fmt, end_date=e_fmt,
-            frequency=freq, adjustflag="2"
-        )
-        data_list = []
-        while (rs.error_code == '0') & rs.next():
-            data_list.append(rs.get_row_data())
-        if not data_list:
-            raise RuntimeError("Baostock 返回数据为空")
-        if freq == "d":
-            df = pd.DataFrame(data_list, columns=["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"])
-            df["trade_date"] = df["trade_date"].str.replace("-", "")
-        else:
-            df = pd.DataFrame(data_list, columns=["date", "time", "open", "high", "low", "close", "vol", "amount"])
-            t_str = df["time"].str.slice(0, 12)
-            df["trade_date"] = t_str.str.slice(0, 4) + "-" + t_str.str.slice(4, 6) + "-" + t_str.str.slice(6, 8) + " " + t_str.str.slice(8, 10) + ":" + t_str.str.slice(10, 12)
-            df["pct_chg"] = 0.0
+    with BS_LOCK:
+        lg = bs.login()
+        if lg.error_code != '0':
+            raise RuntimeError(f"Baostock 登录失败: {lg.error_msg}")
+        try:
+            if freq == "d":
+                fields = "date,open,high,low,close,volume,amount,pctChg"
+            else:
+                fields = "date,time,open,high,low,close,volume,amount"
+            rs = bs.query_history_k_data_plus(
+                bs_code, fields,
+                start_date=s_fmt, end_date=e_fmt,
+                frequency=freq, adjustflag="2"
+            )
+            data_list = []
+            while (rs.error_code == '0') & rs.next():
+                data_list.append(rs.get_row_data())
+            if not data_list:
+                raise RuntimeError("Baostock 返回数据为空")
+            if freq == "d":
+                df = pd.DataFrame(data_list, columns=["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"])
+                df["trade_date"] = df["trade_date"].str.replace("-", "")
+            else:
+                df = pd.DataFrame(data_list, columns=["date", "time", "open", "high", "low", "close", "vol", "amount"])
+                t_str = df["time"].str.slice(0, 12)
+                df["trade_date"] = t_str.str.slice(0, 4) + "-" + t_str.str.slice(4, 6) + "-" + t_str.str.slice(6, 8) + " " + t_str.str.slice(8, 10) + ":" + t_str.str.slice(10, 12)
+                df["pct_chg"] = 0.0
 
-        for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg"]:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-        df = df[df["vol"] > 0].reset_index(drop=True)
-        if freq != "d":
-            df["pct_chg"] = (df["close"].pct_change().fillna(0) * 100).round(2)
-        for col in ["open", "high", "low", "close", "pct_chg"]:
-            df[col] = df[col].round(2)
-        return df
-    finally:
-        bs.logout()
+            for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df[df["vol"] > 0].reset_index(drop=True)
+            if freq != "d":
+                df["pct_chg"] = (df["close"].pct_change().fillna(0) * 100).round(2)
+            for col in ["open", "high", "low", "close", "pct_chg"]:
+                df[col] = df[col].round(2)
+            return df
+        finally:
+            bs.logout()
 
 def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, Any]]:
     highs = df["high"].values
@@ -286,75 +291,104 @@ def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, An
 
 def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
     """
-    严格还原通达信公式：
+    100% 对齐通达信客户端公式：
     最低:=TROUGHBARS(L, 45, 1);
     低价:=REF(L, BARSLAST(最低=0));
-    即基于 LOW 序列做 zigzag_pct% 之字转向，取最近一次已完成反弹确认的波谷(TROUGH)。
+    规则：
+    1. 在上市以来的全量前复权 LOW 序列上运行 N% 之字转向（ZIG）；
+    2. 每次前高回撤 >= N% 后确立波峰并进入下行找底段；每次前低反弹 >= N% 后确立波谷并进入上行找顶段；
+    3. 通达信中处于当前下行找底段的极低点（L_CUR，即最新一段下跌触底点）同样触发 TROUGHBARS=0，
+       因此当 latest_trough 存在时（无论是已反转确认的波谷还是当前最新下跌段最低点），
+       BARSLAST(最低=0) 均指向该最新波谷低点。
     """
     lows = df["low"].values
     dates = df["trade_date"].astype(str).values
     n = len(df)
-    if n < 5:
+    if n < 2:
         return None
 
-    confirmed_troughs: List[Dict[str, Any]] = []
-    trend = 0
-    cand_low_idx = 0
-    cand_low = float(lows[0])
-    cand_high_idx = 0
-    cand_high = float(lows[0])
+    troughs: List[Dict[str, Any]] = []
+    trend = 0  # 0: 未定, 1: 寻找波峰, -1: 寻找波谷
+    ext_idx = 0
+    ext_val = float(lows[0])
+
+    # 初始从第0根出发，同时跟踪初始最低和初始最高
+    init_min_idx = 0
+    init_min_val = float(lows[0])
+    init_max_idx = 0
+    init_max_val = float(lows[0])
 
     for i in range(1, n):
-        l = float(lows[i])
+        v = float(lows[i])
         if trend == 0:
-            if l < cand_low:
-                cand_low = l
-                cand_low_idx = i
-            if l > cand_high:
-                cand_high = l
-                cand_high_idx = i
+            if v <= init_min_val:
+                init_min_val = v
+                init_min_idx = i
+            if v >= init_max_val:
+                init_max_val = v
+                init_max_idx = i
 
-            up_pct = (l - cand_low) / cand_low * 100.0 if cand_low > 0 else 0.0
-            dn_pct = (cand_high - l) / cand_high * 100.0 if cand_high > 0 else 0.0
-            if up_pct >= zigzag_pct and cand_low_idx < i:
-                confirmed_troughs.append({
-                    "idx": cand_low_idx,
-                    "price": round(cand_low, 2),
-                    "date": dates[cand_low_idx],
-                    "bars_ago": (n - 1) - cand_low_idx
+            up_pct = (v - init_min_val) / init_min_val * 100.0 if init_min_val > 0 else 0.0
+            dn_pct = (init_max_val - v) / init_max_val * 100.0 if init_max_val > 0 else 0.0
+
+            if up_pct >= zigzag_pct and init_min_idx < i:
+                troughs.append({
+                    "idx": init_min_idx,
+                    "price": round(init_min_val, 2),
+                    "date": dates[init_min_idx],
+                    "bars_ago": (n - 1) - init_min_idx
                 })
                 trend = 1
-                cand_high = l
-                cand_high_idx = i
-            elif dn_pct >= zigzag_pct and cand_high_idx < i:
+                ext_idx = i
+                ext_val = v
+            elif dn_pct >= zigzag_pct and init_max_idx < i:
                 trend = -1
-                cand_low = l
-                cand_low_idx = i
+                ext_idx = i
+                ext_val = v
         elif trend == 1:
-            if l >= cand_high:
-                cand_high = l
-                cand_high_idx = i
-            elif cand_high > 0 and (cand_high - l) / cand_high * 100.0 >= zigzag_pct:
+            if v >= ext_val:
+                ext_val = v
+                ext_idx = i
+            elif ext_val > 0 and (ext_val - v) / ext_val * 100.0 >= zigzag_pct:
+                # 前高已回撤 >= zigzag_pct%，确认波峰，转入下行找波谷
                 trend = -1
-                cand_low = l
-                cand_low_idx = i
+                ext_val = v
+                ext_idx = i
         elif trend == -1:
-            if l <= cand_low:
-                cand_low = l
-                cand_low_idx = i
-            elif cand_low > 0 and (l - cand_low) / cand_low * 100.0 >= zigzag_pct:
-                confirmed_troughs.append({
-                    "idx": cand_low_idx,
-                    "price": round(cand_low, 2),
-                    "date": dates[cand_low_idx],
-                    "bars_ago": (n - 1) - cand_low_idx
+            if v <= ext_val:
+                ext_val = v
+                ext_idx = i
+            elif ext_val > 0 and (v - ext_val) / ext_val * 100.0 >= zigzag_pct:
+                # 前低已反弹 >= zigzag_pct%，确认波谷，转入上行找波峰
+                troughs.append({
+                    "idx": ext_idx,
+                    "price": round(ext_val, 2),
+                    "date": dates[ext_idx],
+                    "bars_ago": (n - 1) - ext_idx
                 })
                 trend = 1
-                cand_high = l
-                cand_high_idx = i
+                ext_val = v
+                ext_idx = i
 
-    if confirmed_troughs:
-        return confirmed_troughs[-1]
+    # 通达信 ZIG/TROUGHBARS 末段规则：若当前正处于下行找底段(trend == -1)，
+    # 其当前极低点 ext_idx 即通达信当前标记的 TROUGHBARS=0 位置
+    if trend == -1:
+        troughs.append({
+            "idx": ext_idx,
+            "price": round(ext_val, 2),
+            "date": dates[ext_idx],
+            "bars_ago": (n - 1) - ext_idx
+        })
+    elif trend == 0:
+        troughs.append({
+            "idx": init_min_idx,
+            "price": round(init_min_val, 2),
+            "date": dates[init_min_idx],
+            "bars_ago": (n - 1) - init_min_idx
+        })
+
+    if troughs:
+        return troughs[-1]
     return None
 
 def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: float = 8.0) -> str:
@@ -384,7 +418,6 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
         lines.append(f"- 道氏/波浪核心拐点序列(前复权)：{seq_str}")
     return "\n".join(lines)
 
-# 严格对齐最新通达信公式倍数（去除0.876画线，保留中间层基准×9=2.116翻倍线 + 1.035至10.35全套台阶）
 PCT_LEVEL_SPECS = [
     (1.000, "0%(波谷低点基准)"),
     (1.035, "+3.5%(03％首道突破)"),
@@ -434,7 +467,6 @@ def build_levels_for_base(base_low: float, latest_close: float, latest_low: floa
             "diff_desc": fmt_diff_pct(latest_close, p)
         })
 
-    # 严格按价格高低划分支撑(<=当前价)与压力(>当前价)
     below_levels = [lv for lv in levels if lv["price"] <= latest_close]
     above_levels = [lv for lv in levels if lv["price"] > latest_close]
     nearest_support = below_levels[-1] if below_levels else levels[0]
@@ -487,21 +519,19 @@ def compute_pct_levels(
     latest_high = float(highs[-1])
     prev_close = float(closes[-2]) if n >= 2 else latest_close
 
-    # 1. 通达信核心公式：最低:=TROUGHBARS(L, 45, 1); 低价:=REF(L, BARSLAST(最低=0));
     trough_res = find_tdx_troughbars_low(df, zigzag_pct=trough_pct)
     if trough_res is not None:
         tb_base_low = trough_res["price"]
         tb_base_date = trough_res["date"]
         tb_bars_ago = trough_res["bars_ago"]
-        tb_mode_desc = f"TROUGHBARS(L,{trough_pct:.0f},1)波谷低价"
+        tb_mode_desc = f"通达信TROUGHBARS(L,{trough_pct:.0f},1)波谷低价"
     else:
         tb_idx = int(np.argmin(lows))
         tb_base_low = round(float(lows[tb_idx]), 2)
         tb_base_date = dates[tb_idx]
         tb_bars_ago = (n - 1) - tb_idx
-        tb_mode_desc = f"TROUGHBARS({trough_pct:.0f}%)未触发·兜底区间低点"
+        tb_mode_desc = f"TROUGHBARS({trough_pct:.0f}%)兜底低点"
 
-    # 2. 备选局部窗口低点：LLVBARS(LOW, lookback_bars)
     eff_n = max(lookback_bars, 20)
     start_idx = max(0, n - eff_n)
     rel_idx = int(np.argmin(lows[start_idx:]))
@@ -512,7 +542,6 @@ def compute_pct_levels(
     llv_mode_desc = f"近{min(n, eff_n)}周期LLV局部低点"
     llv_calc = build_levels_for_base(llv_base_low, latest_close, latest_low, latest_high, prev_close)
 
-    # 3. 确定当前启用的主标尺（默认即 TROUGHBARS(L,45,1)，支持手动输入覆盖或追问切换局部LLV）
     base_low = None
     base_date = ""
     bars_ago = 0
@@ -599,7 +628,7 @@ def compute_pct_levels(
         )
 
     ui_banner = (
-        f"📐 [TROUGHBARS(45)·前复权] 低价 {base_low}元 ({base_date} · +{cur_gain_pct}% · 翻倍线{double_target}元) ｜ "
+        f"📐 [通达信TROUGHBARS(45)·前复权] 低价 {base_low}元 ({base_date} · +{cur_gain_pct}% · 翻倍线{double_target}元) ｜ "
         f"下方支撑 {nearest_support['price']}元 ({nearest_support['diff_desc']}) ｜ "
         f"上方压力 {nearest_resistance['price']}元 ({nearest_resistance['diff_desc']})"
     )
@@ -625,10 +654,6 @@ def compute_pct_levels(
     }
 
 def compute_ma_trend_score(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    均线方向评分体系：
-    MA5(10分) + MA10(10分) + MA20(10分) + MA60(20分) + MA120(20分) + MA250(30分) = 满分100分
-    """
     ma_weights = [
         (5, 10),
         (10, 10),
@@ -649,11 +674,6 @@ def compute_ma_trend_score(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def compute_niuxiong_line(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    AHC1:=CLOSE*VOL;
-    AHC22:=EMA((EXPMA(AHC1,23)/EXPMA(VOL,23)+EXPMA(AHC1,54)/EXPMA(VOL,54)+EXPMA(AHC1,108)/EXPMA(VOL,108)+EXPMA(AHC1,316)/EXPMA(VOL,316))/4,34);
-    牛熊:1.06*AHC22;
-    """
     ahc1 = df["close"] * df["vol"]
     vwap_terms = []
     for period in (23, 54, 108, 316):
@@ -666,13 +686,6 @@ def compute_niuxiong_line(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
-    """
-    严格按通达信公式计算决策线：
-    半年内顶格量:=HHV(VOL,120);
-    顶格量距今:=BARSLAST(VOL=半年内顶格量);
-    决策线:=REF(C,顶格量距今);
-    判断条件: C>=REF(C,顶格量距今)
-    """
     n = len(df)
     sub = df.tail(window).reset_index(drop=True)
     max_vol = float(sub["vol"].max())
@@ -718,7 +731,6 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
     cur_high = float(latest["high"])
     prev_close = float(df.iloc[-2]["close"]) if len(df) >= 2 else cur_close
 
-    # 1. 量能（5日均量线 & 89日均量线）
     cur_vol = float(latest["vol"]) if pd.notna(latest["vol"]) else 0.0
     ma5_vol = float(latest["vol_ma5"]) if pd.notna(latest["vol_ma5"]) else 0.0
     ma89_vol = float(latest["vol_ma89"]) if pd.notna(latest["vol_ma89"]) else 0.0
@@ -747,7 +759,6 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
     ma5_wan = round(ma5_vol / 10000.0, 2) if ma5_vol > 0 else 0.0
     ma89_wan = round(ma89_vol / 10000.0, 2) if ma89_vol > 0 else 0.0
 
-    # 2. 均线方向评分（当天分数、五天前分数，直接并列展示）
     today_score = int(latest["ma_score"])
     if len(df) >= 5:
         five_days_ago_row = df.iloc[-5]
@@ -768,7 +779,6 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
             detail_items.append(f"MA{p}({ma_val}{arrow}):{got}/{w}分")
     score_breakdown_str = " ｜ ".join(detail_items)
 
-    # 3. 牛熊分界线（1.06 * AHC22）
     nx_price = float(latest["niuxiong"]) if pd.notna(latest["niuxiong"]) else 0.0
     prev_nx = float(df.iloc[-2]["niuxiong"]) if len(df) >= 2 and pd.notna(df.iloc[-2]["niuxiong"]) else nx_price
     if nx_price > 0:
@@ -794,7 +804,6 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         nx_pos_label = "样本不足"
         nx_signal = ""
 
-    # 4. 决策线（半年内顶格量收盘价）
     jc_info = compute_juece_line(df, window=120)
 
     prompt_text = (
@@ -856,7 +865,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v601")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v620")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -874,20 +883,8 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     is_realtime_patched = False
 
     if freq == "d":
-        extra_days = 0
-        norm_date = clean_anchor.replace("-", "").replace("/", "")
-        if len(norm_date) == 8 and norm_date.isdigit():
-            try:
-                anchor_dt = datetime.strptime(norm_date, "%Y%m%d").replace(tzinfo=BJ_TZ)
-                diff_cal = (end_dt - anchor_dt).days
-                if diff_cal > 0:
-                    extra_days = diff_cal + 30
-            except ValueError:
-                pass
-        # 拉取至少 1150 自然日（约 3年+ / 760+ 交易日），确保 TROUGHBARS(L,45,1) 跨年度完整回溯波谷
-        lookback_cal_days = max(int(days * 1.6) + 320, 1150, extra_days)
-        start_dt = end_dt - timedelta(days=lookback_cal_days)
-        s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
+        # 全量拉取自上市以来前复权日线（19900101至今），保证通达信 TROUGHBARS(L,45,1) 递推起点100%一致
+        s_str, e_str = "19900101", end_dt.strftime("%Y%m%d")
         if TUSHARE_TOKEN:
             source = "Tushare前复权"
             try:
@@ -1026,7 +1023,7 @@ DUAL_OUTPUT_SPEC = f"""
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
 第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量价与逐日/逐K线深度研判（全前复权）】
-- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
+- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
   1. **百分比台阶线、牛熊线与决策线博弈及近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线、牛熊分界线及半年顶格量决策线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
@@ -1035,7 +1032,7 @@ DUAL_OUTPUT_SPEC = f"""
 ===PRO_DETAIL===
 
 第二部分（放在 `===PRO_DETAIL===` 之后）：【大白话速览与交易参考卡】
-- 必须说通俗大白话！结合【宏观大局视野】定方向，结合【TROUGHBARS(45)百分比台阶线】【牛熊线】【决策线】与【近期K线明细】定短线买卖点！
+- 必须说通俗大白话！结合【宏观大局视野】定方向，结合【通达信TROUGHBARS(45)百分比台阶线】【牛熊线】【决策线】与【近期K线明细】定短线买卖点！
 - 必须完整包含以下 5 个模块（**缺一不可**）：
   1. **一句话核心结论**：当前在哪个前复权百分比台阶、牛熊线与决策线附近博弈、结合大周期与量能是真突破还是诱多、散户该怎么应对。
   2. **核心五合一观测指标（牛熊线 · 决策线 · 当天分数 · 五天前分数 · 量能）**：
@@ -1078,7 +1075,7 @@ def analyze_stock(req: AnalyzeReq):
     unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
     rt_note = "（含最新实时行情快照拼接，全口径前复权）" if data.get("is_realtime_patched") else "（全口径前复权）"
 
-    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**TROUGHBARS(45)波谷百分比台阶线战法、牛熊分界线、顶格量决策线战法**的A股实战派分析专家。
+    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**通达信TROUGHBARS(45)波谷百分比台阶线战法、牛熊分界线、顶格量决策线战法**的A股实战派分析专家。
 标的：**{data['display_title']}**，双视野融合前复权数据如下{rt_note}：
 
 {macro_block}
@@ -1091,7 +1088,7 @@ def analyze_stock(req: AnalyzeReq):
 {data['ohlcv_csv']}
 
 最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，集中展示牛熊线、决策线、当天分数、五天前分数及5日/89日均量线观测，给出买卖参考'}
+用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于通达信TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，集中展示牛熊线、决策线、当天分数、五天前分数及5日/89日均量线观测，给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
@@ -1209,7 +1206,7 @@ def index_page():
   .card { background: #1e293b; padding: 12px 14px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
   .control-grid { display: grid; grid-template-columns: 140px 1fr 160px 140px; gap: 8px; margin-bottom: 8px; }
   .sub-inputs { display: grid; grid-template-columns: 245px 1fr; gap: 8px; }
-  input, select, button { min-height: 42px; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; touch-action: manipulation; width: 100%; min-width: 0; }
+  input, select, button, textarea { min-height: 42px; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; touch-action: manipulation; width: 100%; min-width: 0; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; white-space: nowrap; }
   button:hover { background: #0369a1; }
   button:disabled { background: #475569; cursor: not-allowed; opacity: 0.8; }
@@ -1217,15 +1214,29 @@ def index_page():
   .btn-sec:hover { background: #475569; }
   .btn-guide { background: #1e3a8a; color: #93c5fd; border: 1px solid #2563eb; font-weight: bold; font-size: 0.84rem; min-height: 36px; padding: 6px 10px; }
   .btn-guide:hover { background: #1d4ed8; color: #fff; }
+  .btn-batch { background: #065f46; color: #a7f3d0; border: 1px solid #10b981; font-weight: bold; font-size: 0.84rem; min-height: 36px; padding: 6px 10px; }
+  .btn-batch:hover { background: #047857; color: #fff; }
   .btn-danger { background: #7f1d1d; font-weight: normal; font-size: 0.84rem; min-height: 36px; padding: 6px 10px; }
   .btn-danger:hover { background: #991b1b; }
-  .history-bar { display: grid; grid-template-columns: 1fr auto auto auto; gap: 6px; align-items: center; padding-top: 8px; border-top: 1px dashed #334155; margin-top: 8px; }
+  .history-bar { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 6px; align-items: center; padding-top: 8px; border-top: 1px dashed #334155; margin-top: 8px; }
   .history-bar select { min-height: 36px; padding: 6px 8px; background: #0f172a; }
   .guide-drawer { display: none; margin-top: 10px; padding: 10px 12px; background: #0f172a; border: 1px solid #2563eb; border-radius: 8px; font-size: 0.88rem; line-height: 1.52; }
   .guide-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px; margin-top: 6px; }
   .guide-item { background: #1e293b; padding: 8px 10px; border-radius: 6px; border-left: 3px solid #38bdf8; }
   .guide-item strong { color: #fbbf44; display: block; margin-bottom: 2px; font-size: 0.9rem; }
   .guide-item span { color: #cbd5e1; font-size: 0.84rem; }
+  .batch-panel { display: none; background: #1e293b; border: 1px solid #10b981; border-radius: 10px; padding: 10px 14px; margin-bottom: 12px; }
+  .batch-header { display: flex; justify-content: space-between; align-items: center; font-size: 0.88rem; color: #6ee7b7; font-weight: bold; margin-bottom: 8px; flex-wrap: wrap; gap: 6px; }
+  .batch-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .batch-pill { background: #0f172a; border: 1px solid #334155; color: #cbd5e1; border-radius: 6px; padding: 5px 10px; font-size: 0.82rem; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; width: auto; min-height: 32px; font-weight: normal; }
+  .batch-pill.active { border-color: #38bdf8; background: #172554; color: #fff; font-weight: bold; }
+  .batch-pill.done { border-color: #10b981; }
+  .batch-pill.err { border-color: #ef4444; color: #fca5a5; }
+  .modal-mask { display: none; position: fixed; inset: 0; background: rgba(2, 6, 23, 0.78); z-index: 200; align-items: center; justify-content: center; padding: 14px; }
+  .modal-card { background: #1e293b; border: 1px solid #334155; border-radius: 12px; max-width: 520px; width: 100%; padding: 16px; box-shadow: 0 12px 30px rgba(0,0,0,0.5); }
+  .modal-title { font-size: 1.02rem; font-weight: bold; color: #38bdf8; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
+  .modal-textarea { min-height: 110px; resize: vertical; font-family: monospace; font-size: 15px; margin: 8px 0; }
+  .modal-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 10px; flex-wrap: wrap; }
   .status-wrap { margin-bottom: 10px; display: none; }
   .meta { font-size: 0.82rem; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
   .ruler-grid { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 6px; align-items: stretch; }
@@ -1269,7 +1280,7 @@ def index_page():
     #timeframe { grid-column: 1 / -1; }
     #btn { grid-column: 1 / -1; }
     .sub-inputs { grid-template-columns: 1fr; }
-    .history-bar { grid-template-columns: 1fr 1fr 1fr; }
+    .history-bar { grid-template-columns: 1fr 1fr; }
     .history-bar select { grid-column: 1 / -1; }
   }
 </style>
@@ -1282,12 +1293,12 @@ def index_page():
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如600519)" value="600519">
       <select id="timeframe">
-        <optgroup label="── 黄金推荐周期 (默认TROUGHBARS 45%波谷基准) ──">
+        <optgroup label="── 黄金推荐周期 (通达信TROUGHBARS 45%波谷基准) ──">
           <option value="d:120" selected>近 120 交易日 (半年观察窗·推荐)</option>
           <option value="d:60">近 60 交易日 (季度结构观察)</option>
           <option value="d:250">近 250 交易日 (年线大浪背景)</option>
         </optgroup>
-        <optgroup label="── 短线微观盯盘 (自动锚定45%波谷低价) ──">
+        <optgroup label="── 短线微观盯盘 (自动锚定通达信45%波谷低价) ──">
           <option value="d:3">近 3 交易日 (超短异动)</option>
           <option value="d:5">近 5 交易日 (周线微观量价)</option>
           <option value="d:10">近 10 交易日 (双周启动验证)</option>
@@ -1310,6 +1321,7 @@ def index_page():
       <select id="history-select" onchange="loadSelectedHistory()">
         <option value="">📂 历史档案：暂无保存记录</option>
       </select>
+      <button class="btn-batch" id="batch-open-btn" onclick="openBatchModal()">📥 批量导入(≤5)</button>
       <button class="btn-guide" id="guide-btn" onclick="toggleGuideDrawer()">📖 指标速查</button>
       <button class="btn-sec" onclick="exportMarkdown()">导出MD</button>
       <button class="btn-danger" onclick="deleteCurrentHistory()">删除</button>
@@ -1317,13 +1329,13 @@ def index_page():
 
     <div id="guide-drawer" class="guide-drawer">
       <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
-        <span>💡 五维量价、牛熊线、决策线与 TROUGHBARS(45) 台阶线速查（全口径前复权）</span>
+        <span>💡 五维量价、牛熊线、决策线与通达信 TROUGHBARS(45) 台阶线速查（全口径前复权）</span>
         <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">口诀：站稳牛熊线与顶格量决策线，放量突破台阶线</span>
       </div>
       <div class="guide-grid">
         <div class="guide-item">
-          <strong>1. TROUGHBARS(L,45,1) 百分比台阶线</strong>
-          <span>严格按通达信 <b>TROUGHBARS(L,45,1)</b> 锁定45%反转波谷低价（含中间层基准与翻倍线）；低于当前价为<b>下方支撑</b>，高于当前价为<b>上方压力</b>，追问可切局部LLV低点重算。</span>
+          <strong>1. 通达信 TROUGHBARS(L,45,1) 百分比台阶线</strong>
+          <span>严格对齐通达信上市全量递推 <b>TROUGHBARS(L,45,1)</b> 波谷低价（含中间层基准与翻倍线）；低于当前价为<b>下方支撑</b>，高于当前价为<b>上方压力</b>，追问可切局部LLV低点重算。</span>
         </div>
         <div class="guide-item">
           <strong>2. 牛熊线 & 顶格量决策线 & 评分 & 双均量</strong>
@@ -1349,9 +1361,43 @@ def index_page():
     </div>
   </div>
 
+  <!-- 批量队列看板 -->
+  <div id="batch-panel" class="batch-panel">
+    <div class="batch-header">
+      <span id="batch-status-text">📦 批量队列（2并发安全执行，点击标签切换对应个股研判）</span>
+      <button class="btn-sec" style="width:auto;min-height:28px;padding:3px 8px;font-size:0.78rem;" onclick="closeBatchPanel()">关闭队列栏</button>
+    </div>
+    <div id="batch-pills" class="batch-pills"></div>
+  </div>
+
+  <!-- 批量导入弹窗 -->
+  <div id="batch-modal" class="modal-mask" onclick="if(event.target===this) closeBatchModal()">
+    <div class="modal-card">
+      <div class="modal-title">
+        <span>📥 批量导入股票代码（最多 5 只）</span>
+        <span style="font-size:0.78rem;color:#94a3b8;font-weight:normal;">2并发安全队列 · 自动去重</span>
+      </div>
+      <div style="font-size:0.84rem;color:#cbd5e1;">
+        支持直接粘贴代码（换行、空格、逗号分隔，如 <code>600519, 002708, 301287</code>），或上传 <code>.txt</code> / <code>.csv</code> 文件（超出5只自动取前5只）：
+      </div>
+      <textarea id="batch-text" class="modal-textarea" placeholder="示例：&#10;600519&#10;002708&#10;301287, 688981, 000001"></textarea>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <label style="font-size:0.82rem;color:#93c5fd;cursor:pointer;background:#0f172a;border:1px dashed #3b82f6;padding:6px 10px;border-radius:6px;">
+          📄 选择 TXT / CSV 文件导入
+          <input id="batch-file" type="file" accept=".txt,.csv,text/plain,text/csv" style="display:none;" onchange="handleBatchFile(event)">
+        </label>
+        <span id="batch-preview-hint" style="font-size:0.8rem;color:#fbbf44;">当前识别：0 只</span>
+      </div>
+      <div class="modal-actions">
+        <button class="btn-sec" style="width:auto;" onclick="closeBatchModal()">取消</button>
+        <button style="width:auto;background:#059669;" onclick="startBatchAnalysis()">开始批量研判 (≤5只)</button>
+      </div>
+    </div>
+  </div>
+
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取前复权实时行情、TROUGHBARS(45)波谷低价与波段骨架...</span>
+      <span id="progress-stage">⏳ 正在获取前复权实时行情、通达信TROUGHBARS(45)波谷低价与波段骨架...</span>
       <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
     </div>
     <div class="progress-track">
@@ -1380,7 +1426,7 @@ def index_page():
   <div id="chat-bar">
     <div id="chat-inner">
       <select id="followup-anchor-mode" disabled title="选择追问时使用的百分比台阶基准低点">
-        <option value="default">📐 默认基准(TROUGHBARS 45/手动)</option>
+        <option value="default">📐 默认基准(通达信TROUGHBARS 45/手动)</option>
         <option value="alt_llv" id="opt-alt-anchor">📊 局部周期LLV基准</option>
       </select>
       <input id="followup-input" type="text" disabled placeholder="先点上方「开始五维研判」或载入档案，即可多轮追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
@@ -1390,6 +1436,9 @@ def index_page():
 
 <script>
 const STORAGE_KEY = 'wyckoff_4d_records_v6';
+const MAX_BATCH_COUNT = 5;
+const BATCH_CONCURRENCY = 2;
+
 let chatHistory = [];
 let currentSymbol = "";
 let currentDisplayTitle = "";
@@ -1400,6 +1449,213 @@ let currentAltInfo = null;
 let currentRecordId = null;
 let timerInterval = null;
 let proPanelCounter = 0;
+let batchTasks = [];
+let isBatchRunning = false;
+
+function parseStockCodes(rawText) {
+  if (!rawText) return [];
+  const matches = rawText.match(/(?:60|68|00|30|8|4|92)\d{4}/g) || [];
+  const seen = new Set();
+  const unique = [];
+  for (const c of matches) {
+    if (!seen.has(c)) {
+      seen.add(c);
+      unique.push(c);
+    }
+  }
+  return unique;
+}
+
+function updateBatchPreview() {
+  const txt = document.getElementById('batch-text').value;
+  const codes = parseStockCodes(txt);
+  const hint = document.getElementById('batch-preview-hint');
+  if (codes.length > MAX_BATCH_COUNT) {
+    hint.innerText = `识别到 ${codes.length} 只（超限，将截取前 ${MAX_BATCH_COUNT} 只：${codes.slice(0, MAX_BATCH_COUNT).join(', ')}）`;
+  } else {
+    hint.innerText = `当前识别：${codes.length} 只${codes.length ? '（' + codes.join(', ') + '）' : ''}`;
+  }
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const ta = document.getElementById('batch-text');
+  if (ta) ta.addEventListener('input', updateBatchPreview);
+});
+
+function openBatchModal() {
+  if (isBatchRunning) return alert('当前批量队列正在运行中，请稍候...');
+  document.getElementById('batch-modal').style.display = 'flex';
+  updateBatchPreview();
+  document.getElementById('batch-text').focus();
+}
+
+function closeBatchModal() {
+  document.getElementById('batch-modal').style.display = 'none';
+}
+
+function handleBatchFile(evt) {
+  const file = evt.target.files && evt.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    const content = String(e.target.result || '');
+    const ta = document.getElementById('batch-text');
+    ta.value = ta.value.trim() ? (ta.value.trim() + '\n' + content) : content;
+    updateBatchPreview();
+  };
+  reader.readAsText(file, 'utf-8');
+  evt.target.value = '';
+}
+
+function closeBatchPanel() {
+  if (isBatchRunning) return alert('批量任务尚未完成，暂时无法关闭');
+  document.getElementById('batch-panel').style.display = 'none';
+}
+
+function renderBatchPills() {
+  const container = document.getElementById('batch-pills');
+  const statusEl = document.getElementById('batch-status-text');
+  const doneCnt = batchTasks.filter(t => t.status === 'done' || t.status === 'error').length;
+  statusEl.innerText = isBatchRunning
+    ? `📦 批量队列运行中 (${doneCnt}/${batchTasks.length} 完成 · 2并发安全执行)`
+    : `✅ 批量队列已完成 (${doneCnt}/${batchTasks.length} · 点击标签查看对应研判)`;
+
+  container.innerHTML = batchTasks.map((t, idx) => {
+    let icon = '⏳';
+    let cls = 'batch-pill';
+    if (t.status === 'running') { icon = '🔄'; cls += ' active'; }
+    else if (t.status === 'done') { icon = '✅'; cls += ' done'; }
+    else if (t.status === 'error') { icon = '❌'; cls += ' err'; }
+    if (t.recordId && t.recordId === currentRecordId) cls += ' active';
+    const label = t.displayTitle || t.code;
+    return `<button type="button" class="${cls}" onclick="selectBatchTask(${idx})">${icon} ${label}</button>`;
+  }).join('');
+}
+
+function selectBatchTask(idx) {
+  const task = batchTasks[idx];
+  if (!task || !task.recordId) return;
+  const sel = document.getElementById('history-select');
+  sel.value = task.recordId;
+  loadSelectedHistory();
+  renderBatchPills();
+}
+
+async function startBatchAnalysis() {
+  const rawTxt = document.getElementById('batch-text').value;
+  const allCodes = parseStockCodes(rawTxt);
+  if (allCodes.length === 0) {
+    return alert('未识别到有效的 6 位 A 股代码（支持 60/68/00/30/8/4/92 开头）');
+  }
+  const targetCodes = allCodes.slice(0, MAX_BATCH_COUNT);
+  closeBatchModal();
+
+  const tfVal = document.getElementById('timeframe').value;
+  const [freq, daysStr] = tfVal.split(':');
+  const days = parseInt(daysStr);
+  const anchor = document.getElementById('anchor').value.trim();
+  const question = document.getElementById('question').value.trim();
+  const accessCode = document.getElementById('code').value.trim();
+  if (accessCode) localStorage.setItem('wyckoff_code', accessCode);
+
+  isBatchRunning = true;
+  const mainBtn = document.getElementById('btn');
+  const batchOpenBtn = document.getElementById('batch-open-btn');
+  mainBtn.disabled = true;
+  batchOpenBtn.disabled = true;
+  setChatEnabled(false);
+
+  batchTasks = targetCodes.map(c => ({
+    code: c,
+    displayTitle: c,
+    status: 'pending',
+    recordId: null,
+    errorMsg: ''
+  }));
+
+  document.getElementById('batch-panel').style.display = 'block';
+  renderBatchPills();
+
+  let cursor = 0;
+  let firstShown = false;
+
+  async function worker() {
+    while (cursor < batchTasks.length) {
+      const idx = cursor++;
+      const task = batchTasks[idx];
+      task.status = 'running';
+      renderBatchPills();
+      try {
+        const resp = await fetch('/api/analyze', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            symbol: task.code,
+            days,
+            freq,
+            anchor,
+            question,
+            code: accessCode
+          })
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || '请求失败');
+
+        const recId = 'rec_' + Date.now() + '_' + idx;
+        const altInfo = {
+          alt_base_low: data.alt_base_low,
+          alt_base_date: data.alt_base_date,
+          alt_gain_pct: data.alt_gain_pct
+        };
+        const msgs = [
+          { role: 'user', content: data.init_prompt },
+          { role: 'assistant', content: data.analysis }
+        ];
+        saveRecordWithId(
+          recId,
+          data.symbol,
+          data.display_title || data.symbol,
+          data.freq,
+          days,
+          anchor,
+          data.data_source,
+          data.latest_date,
+          data.latest_close,
+          data.pct_banner,
+          data.core_banner,
+          altInfo,
+          msgs
+        );
+
+        task.status = 'done';
+        task.displayTitle = data.display_title || data.symbol;
+        task.recordId = recId;
+        renderBatchPills();
+
+        if (!firstShown) {
+          firstShown = true;
+          selectBatchTask(idx);
+        }
+      } catch (err) {
+        task.status = 'error';
+        task.errorMsg = err.message || '执行失败';
+        renderBatchPills();
+      }
+    }
+  }
+
+  const workers = [];
+  for (let w = 0; w < Math.min(BATCH_CONCURRENCY, batchTasks.length); w++) {
+    workers.push(worker());
+  }
+  await Promise.all(workers);
+
+  isBatchRunning = false;
+  mainBtn.disabled = false;
+  batchOpenBtn.disabled = false;
+  renderBatchPills();
+  if (currentRecordId) setChatEnabled(true);
+}
 
 function toggleGuideDrawer() {
   const drawer = document.getElementById('guide-drawer');
@@ -1461,7 +1717,7 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步前复权快照、计算TROUGHBARS(45)台阶线、牛熊线、决策线...';
+      pStage.innerText = '📡 阶段 1/3：同步全量前复权快照、计算通达信TROUGHBARS(45)台阶线、牛熊线、决策线...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在测算台阶线支撑/压力价差、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
@@ -1530,7 +1786,7 @@ function setChatEnabled(enabled) {
   modeSel.disabled = !enabled;
   if (!enabled) modeSel.value = 'default';
   input.placeholder = enabled
-    ? '输入追问（可在左侧切换TROUGHBARS 45/局部LLV基准，留空点追问可一键切换重算）...'
+    ? '输入追问（可在左侧切换通达信TROUGHBARS 45/局部LLV基准，留空点追问可一键切换重算）...'
     : '先点上方「开始五维研判」或载入档案，即可多轮追问...';
 }
 
@@ -1571,15 +1827,12 @@ function renderHistoryDropdown() {
     }).join('');
 }
 
-function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, altInfo, messages) {
+function saveRecordWithId(recId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, altInfo, messages) {
   const records = getRecords();
   const nowStr = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-  if (!currentRecordId) {
-    currentRecordId = 'rec_' + Date.now();
-  }
-  const idx = records.findIndex(r => r.id === currentRecordId);
+  const idx = records.findIndex(r => r.id === recId);
   const recordObj = {
-    id: currentRecordId,
+    id: recId,
     symbol,
     displayTitle,
     freq,
@@ -1599,6 +1852,13 @@ function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSourc
   }
   records.unshift(recordObj);
   saveRecords(records);
+}
+
+function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, altInfo, messages) {
+  if (!currentRecordId) {
+    currentRecordId = 'rec_' + Date.now();
+  }
+  saveRecordWithId(currentRecordId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, altInfo, messages);
 }
 
 function loadSelectedHistory() {
@@ -1652,7 +1912,7 @@ function loadSelectedHistory() {
     const msg = chatHistory[i];
     appendMessage(msg.role, msg.content, false);
   }
-  setChatEnabled(true);
+  if (!isBatchRunning) setChatEnabled(true);
 }
 
 function deleteCurrentHistory() {
@@ -1760,6 +2020,7 @@ function clearCurrentView() {
 }
 
 async function startAnalysis() {
+  if (isBatchRunning) return alert('批量任务正在执行中，请稍候...');
   const symbol = document.getElementById('symbol').value.trim();
   const tfVal = document.getElementById('timeframe').value;
   const [freq, daysStr] = tfVal.split(':');
@@ -1923,7 +2184,7 @@ async function sendFollowup() {
       );
     }
 
-    const modeTag = useAltLlv ? '局部LLV基准' : 'TROUGHBARS(45)默认基准';
+    const modeTag = useAltLlv ? '局部LLV基准' : '通达信TROUGHBARS(45)默认基准';
     appendMessage('assistant', data.reply, true, `本轮同步最新前复权K线（${modeTag}）推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
