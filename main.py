@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="5.6.0")
+app = FastAPI(title="A股研判终端", version="5.7.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +40,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "5.6.0"}
+    return {"status": "ok", "version": "5.7.0"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -533,13 +533,37 @@ def compute_pct_levels(
         "prompt_block": "\n".join(summary_lines)
     }
 
-def build_vol_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
+def compute_ma_trend_score(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    严格按通达信公式计算均线方向评分体系（修复 MA240 笔误为 MA250）：
+    MA5(10分) + MA10(10分) + MA20(10分) + MA60(20分) + MA120(20分) + MA250(30分) = 满分100分
+    """
+    ma_weights = [
+        (5, 10),
+        (10, 10),
+        (20, 10),
+        (60, 20),
+        (120, 20),
+        (250, 30),
+    ]
+    total_score = pd.Series(0, index=df.index, dtype="int64")
+    for period, weight in ma_weights:
+        ma_col = f"ma{period}"
+        df[ma_col] = df["close"].rolling(period).mean().round(2)
+        cond = (df[ma_col] > df[ma_col].shift(1)).fillna(False)
+        cc_col = f"cc_{period}"
+        df[cc_col] = np.where(cond, weight, 0)
+        total_score = total_score + df[cc_col]
+    df["ma_score"] = total_score
+    return df
+
+def build_vol_and_score_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
     latest = df.iloc[-1]
     cur_vol = float(latest["vol"]) if pd.notna(latest["vol"]) else 0.0
     ma5_vol = float(latest["vol_ma5"]) if pd.notna(latest["vol_ma5"]) else 0.0
     ma89_vol = float(latest["vol_ma89"]) if pd.notna(latest["vol_ma89"]) else 0.0
 
-    # 5日均量线判定
+    # 1. 5日/5周期均量线判定
     if ma5_vol > 0:
         ratio_5 = round(cur_vol / ma5_vol, 2)
         diff_5_pct = round((cur_vol - ma5_vol) / ma5_vol * 100.0, 1)
@@ -547,11 +571,10 @@ def build_vol_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
         status_5 = f"✅ 已达到/突破5周期均量线（量比 {ratio_5}x，超出 +{diff_5_pct}%）" if hit_5 else f"❌ 未达到5周期均量线（量比 {ratio_5}x，差 {diff_5_pct}%）"
     else:
         ratio_5 = None
-        diff_5_pct = None
         hit_5 = False
         status_5 = "⚠️ 样本不足暂未形成5周期均量线"
 
-    # 89日均量线判定
+    # 2. 89日/89周期均量线判定
     if ma89_vol > 0:
         ratio_89 = round(cur_vol / ma89_vol, 2)
         diff_89_pct = round((cur_vol - ma89_vol) / ma89_vol * 100.0, 1)
@@ -559,7 +582,6 @@ def build_vol_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
         status_89 = f"✅ 已达到/突破89周期均量线（为89均量 {ratio_89}x，超出 +{diff_89_pct}%）" if hit_89 else f"❌ 未达到89周期均量线（为89均量 {ratio_89}x，差 {diff_89_pct}%）"
     else:
         ratio_89 = None
-        diff_89_pct = None
         hit_89 = False
         status_89 = f"⚠️ 历史样本不足89根{freq_label}，暂未形成89周期均量线"
 
@@ -567,16 +589,47 @@ def build_vol_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
     ma5_wan = round(ma5_vol / 10000.0, 2) if ma5_vol > 0 else 0.0
     ma89_wan = round(ma89_vol / 10000.0, 2) if ma89_vol > 0 else 0.0
 
+    # 3. 均线方向评分体系（当天分数 vs 五天前分数 REF(..., 4)）
+    today_score = int(latest["ma_score"])
+    if len(df) >= 5:
+        five_days_ago_row = df.iloc[-5]
+        five_days_ago_score = int(five_days_ago_row["ma_score"])
+        five_days_ago_date = str(five_days_ago_row["trade_date"])
+        score_diff = today_score - five_days_ago_score
+        diff_sign = "+" if score_diff > 0 else ""
+        score_delta_str = f"{diff_sign}{score_diff}分"
+    else:
+        five_days_ago_score = today_score
+        five_days_ago_date = str(latest["trade_date"])
+        score_diff = 0
+        score_delta_str = "0分"
+
+    detail_items = []
+    for p, w in [(5, 10), (10, 10), (20, 10), (60, 20), (120, 20), (250, 30)]:
+        got = int(latest[f"cc_{p}"])
+        ma_val = latest[f"ma{p}"]
+        if pd.isna(ma_val):
+            detail_items.append(f"MA{p}:0/{w}分(样本不足)")
+        else:
+            arrow = "↑" if got > 0 else "↓"
+            detail_items.append(f"MA{p}({ma_val}{arrow}):{got}/{w}分")
+    score_breakdown_str = " ｜ ".join(detail_items)
+
     prompt_text = (
-        f"【量能双均线观测点（当前周期：{freq_label}）】\n"
+        f"【量能双均线观测点 + 均线方向评分体系（当前周期：{freq_label}）】\n"
         f"- 最新成交量：{cur_vol_wan}万股 ｜ 5周期均量线(VOL_MA5)：{ma5_wan}万股 ｜ 89周期均量线(VOL_MA89)：{ma89_wan}万股\n"
         f"- 5日/5周期均量线达标情况：{status_5}\n"
-        f"- 89日/89周期均量线达标情况：{status_89}"
+        f"- 89日/89周期均量线达标情况：{status_89}\n"
+        f"- 均线方向多头评分（满分100分）：**当天分数 = {today_score}分** ｜ **五天前分数(REF4, {five_days_ago_date}) = {five_days_ago_score}分** ｜ **近5日得分变化：{score_delta_str}**\n"
+        f"- 当天各均线得分明细：{score_breakdown_str}"
     )
 
     tag_5 = f"5均量:{'达标' if hit_5 else '未达'}({ratio_5}x)" if ratio_5 is not None else "5均量:N/A"
     tag_89 = f"89均量:{'达标' if hit_89 else '未达'}({ratio_89}x)" if ratio_89 is not None else "89均量:N/A"
-    ui_vol_banner = f"📊 量能观测：{tag_5} ｜ {tag_89}"
+    ui_vol_banner = (
+        f"📊 量能：{tag_5} ｜ {tag_89}   ||   "
+        f"🎯 均线评分：当天 {today_score}分 vs 五天前 {five_days_ago_score}分（{score_delta_str}）"
+    )
 
     return {
         "cur_vol_wan": cur_vol_wan,
@@ -588,6 +641,12 @@ def build_vol_observation(df: pd.DataFrame, freq_label: str) -> Dict[str, Any]:
         "hit_89": hit_89,
         "ratio_89": ratio_89,
         "status_89": status_89,
+        "today_score": today_score,
+        "five_days_ago_score": five_days_ago_score,
+        "five_days_ago_date": five_days_ago_date,
+        "score_diff": score_diff,
+        "score_delta_str": score_delta_str,
+        "score_breakdown_str": score_breakdown_str,
         "ui_vol_banner": ui_vol_banner,
         "prompt_text": prompt_text
     }
@@ -610,7 +669,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_zigzag, "v560")
+    cache_key = (ts_code, days, freq, clean_anchor, use_zigzag, "v570")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -638,7 +697,8 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
                     extra_days = diff_cal + 30
             except ValueError:
                 pass
-        lookback_cal_days = max(int(days * 1.6) + 220, 420, extra_days)
+        # 至少拉取 450 个自然日（约 300+ 交易日），确保 MA250(30分) 及 5天前MA250 完整计算
+        lookback_cal_days = max(int(days * 1.6) + 260, 460, extra_days)
         start_dt = end_dt - timedelta(days=lookback_cal_days)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         if TUSHARE_TOKEN:
@@ -673,8 +733,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
                 source = f"{source}+{rt_quote['rt_source']}"
                 is_realtime_patched = True
     else:
-        # 拉取近60天分钟数据以保证充足计算 89 周期均量线
-        start_dt = end_dt - timedelta(days=60)
+        start_dt = end_dt - timedelta(days=90)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         source = f"Baostock前复权({FREQ_LABELS[freq]})"
         try:
@@ -682,8 +741,10 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"分钟级前复权行情获取失败: {str(e2)}")
 
-    df["ma20"] = df["close"].rolling(20).mean().round(2)
+    # 计算 MA5/MA10/MA20/MA60/MA120/MA250 与均线方向评分
+    df = compute_ma_trend_score(df)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
+
     df["vol_ma5"] = df["vol"].rolling(5).mean()
     df["vol_ma89"] = df["vol"].rolling(89).mean()
     df["vol_ratio"] = (df["vol"] / df["vol_ma5"]).round(2)
@@ -694,7 +755,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     df["obv"] = ((direction * df["vol"]).cumsum() / 10000.0).round(2)
     df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
 
-    vol_obs = build_vol_observation(df, FREQ_LABELS[freq])
+    vol_score_obs = build_vol_and_score_observation(df, FREQ_LABELS[freq])
 
     macro_lookback = max(days, 180) if freq == "d" else 150
     macro_block = extract_macro_swings(
@@ -716,7 +777,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     df_recent = df.tail(micro_bars).copy()
     cols_out = [
         "trade_date", "open", "high", "low", "close", "pct_chg",
-        "vol", "vol_ratio", "vol_ratio89", "obv", "obv_ma10", "ma20", "ma50"
+        "vol", "vol_ratio", "vol_ratio89", "ma_score", "obv", "obv_ma10", "ma20", "ma50"
     ]
     csv_data = df_recent[cols_out].to_csv(index=False)
 
@@ -736,12 +797,12 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "ohlcv_csv": csv_data,
         "macro_block": macro_block,
         "pct_info": pct_info,
-        "vol_obs": vol_obs
+        "vol_obs": vol_score_obs
     }
     MARKET_CACHE[cache_key] = (now_ts, result)
     return result
 
-def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2500) -> str:
+def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2600) -> str:
     if not ZHIPU_API_KEY:
         raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 ZHIPU_API_KEY")
     zhipu_url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
@@ -766,7 +827,7 @@ def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2500) -> str:
 
 ACTION_CARD_SPEC = """
 【大白话交易参考卡】（所有价位严格采用前复权价格，锚定最新K线与当前选定基准的百分比台阶线）：
-- **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体前复权百分比台阶价位及量能达标情况）
+- **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体前复权百分比台阶价位、量能达标与均线评分状态）
 - **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
 - **买点触发条件**：回踩 **XX.XX元**（前复权，对应XX%台阶线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（前复权，对应XX%台阶线，量能同步达标5日/89日均量线）确认突破再进
 - **硬止损与目标位**：收盘跌破 **XX.XX元**（前复权，下方支撑台阶或0.876止损线）无条件止损；往上第一目标先看 **XX.XX元**（前复权，上方压力台阶）"""
@@ -777,8 +838,8 @@ DUAL_OUTPUT_SPEC = f"""
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
 第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量价与逐日/逐K线深度研判（全前复权）】
-- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、百分比台阶价位与差值百分比、`vol_ratio`、`vol_ratio89`、OBV数值、MA20/MA50）：
-  1. **百分比台阶线博弈与近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
+- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、百分比台阶价位与差值百分比、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
+  1. **百分比台阶线博弈与近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线及均线评分变化验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
   4. **道氏高低点序列与艾略特波浪推演**：完整梳理前复权宏观拐点序列与浪型划分，给出专业风控推演。
@@ -787,15 +848,16 @@ DUAL_OUTPUT_SPEC = f"""
 
 第二部分（放在 `===PRO_DETAIL===` 之后）：【大白话速览与交易参考卡】
 - 必须说通俗大白话！结合【宏观大局视野】定方向，结合【百分比台阶线】与【近期K线明细】定短线买卖点：收盘站上或回踩任意一条百分比价格线，都必须视为重要信号，与量比、OBV、威科夫共同验证！
-- 必须完整包含以下 4 个模块（**缺一不可**）：
-  1. **一句话核心结论**：当前在哪个前复权百分比台阶附近博弈、结合大周期与量能观测是真突破还是诱多、散户该怎么应对。
+- 必须完整包含以下 5 个模块（**缺一不可，且均线方向评分必须紧跟量能观测点放置**）：
+  1. **一句话核心结论**：当前在哪个前复权百分比台阶附近博弈、结合大周期与量能/均线评分是真突破还是诱多、散户该怎么应对。
   2. **当前区间百分比台阶线对照表（含对应价格与当前差值几个点）**：
-     - 严格按从高到低或从低到高列出当前启用基准下的相关台阶线明细，每条必须同时写明：**台阶名称 + 对应前复权价格(元) + 当前收盘价与该线的差别百分比（几个点，如高于台阶+X.XX% / 距台阶差-X.XX%）**，并标出紧邻支撑与紧邻压力。
-  3. **核心观测点（5日均量线 & 89日均量线达标监测）**：
-     - 明确输出当前成交量（万股）与 **5日/5周期均量线**、**89日/89周期均量线** 的对比结果：是否达到/突破 5日均量线（附具体倍数与差值百分比）、是否达到/突破 89日均量线（附具体倍数与差值百分比），并通俗解读主力资金活跃度。
+     - 列出当前启用基准下的相关台阶线明细，每条必须同时写明：**台阶名称 + 对应前复权价格(元) + 当前收盘价与该线的差别百分比（几个点，如高于台阶+X.XX% / 距台阶差-X.XX%）**，并标出紧邻支撑与紧邻压力。
+  3. **核心观测点（5日均量线 & 89日均量线 + 均线方向趋势评分）**：
+     - **量能达标监测**：明确输出当前成交量（万股）与 **5日/5周期均量线**、**89日/89周期均量线** 的对比结果：是否达到/突破 5日均量线（附具体倍数与差值百分比）、是否达到/突破 89日均量线（附具体倍数与差值百分比）。
+     - **均线方向趋势评分（紧邻量能展示，满分100分）**：明确输出 **当天分数** 与 **五天前分数（REF4）** 以及近5日分数增减变化（如 `60分 → 80分，+20分`），并列出 MA5(10分)/MA10(10分)/MA20(10分)/MA60(20分)/MA120(20分)/MA250(30分) 的各均线向上得分明细，用大白话解读均线系统是在转强加速还是走弱退潮。
   4. **五维核心要点速览**：用 5 条简短大白话概括：
      - ① 百分比台阶线信号（基于前复权大底的站上/回踩哪条线，累计涨幅）
-     - ② 威科夫主力动作与双均量配合（吸筹/洗盘/诱多，结合5日与89日均量线表现）
+     - ② 威科夫主力动作与双均量/评分配合（吸筹/洗盘/诱多，结合5日/89日均量线与均线评分表现）
      - ③ OBV资金真伪（对比宏观波峰是否同步新高或顶背离）
      - ④ 道氏高低点趋势（基于前复权宏观拐点序列）
      - ⑤ 波浪动力位置（基于前复权宏观拐点序列）
@@ -836,16 +898,16 @@ def analyze_stock(req: AnalyzeReq):
 【近期微观逐K线明细（最近 {data['bars_count']} {unit_name}，前复权CSV格式）】
 {data['ohlcv_csv']}
 
-最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，重点验证收盘站上或回踩百分比价格线的信号真伪，列出台阶线价格与差值几个点，核查成交量是否达到5日线与89日线，并给出买卖参考'}
+最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，均线方向当天评分 {vol_obs['today_score']}分（五天前 {vol_obs['five_days_ago_score']}分），OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
+用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，列出台阶线价格与差值几个点，核查成交量是否达到5日线与89日线并附上当天与五天前均线趋势评分，给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式（专业分析在前，大白话速览与交易卡在后），并完整输出台阶线价格与当前差值百分比（几个点）、以及成交量是否达到5日均量线和89日均量线的观测结论。"},
+        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式（专业分析在前，大白话速览与交易卡在后），并完整输出台阶线价格与当前差值百分比（几个点）、成交量是否达到5日均量线和89日均量线，以及紧邻量能放置的均线趋势当天分数与五天前分数。"},
         {"role": "user", "content": init_prompt}
     ]
-    result_text = call_zhipu(messages, max_tokens=2500)
+    result_text = call_zhipu(messages, max_tokens=2600)
     elapsed = round(time.time() - t0, 1)
 
     return {
@@ -908,27 +970,27 @@ def chat_followup(req: ChatReq):
             if req.use_zigzag else ""
         )
         latest_snippet = (
-            f"\n\n{mode_hint}【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
+            f"\n\n{mode_hint}【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，均线当天评分 {vol_obs['today_score']}分/五天前 {vol_obs['five_days_ago_score']}分，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
             f"{pct_block}\n"
             f"{vol_obs['prompt_text']}\n"
             f"【追问回答铁律】所有价格严格以前复权为准！本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话直接回答用户问题，并必须包含：\n"
             f"1) 当前启用基准下的**百分比台阶线明细**（附对应前复权价格及当前差值百分比几个点）；\n"
-            f"2) **量能观测点**（成交量是否达到5日均量线以及89日均量线）；\n"
+            f"2) **量能观测点 + 均线方向评分**（成交量是否达到5日均量线以及89日均量线，并紧邻附上均线当天分数与五天前分数及各均线得分明细）；\n"
             f"3) 末尾更新紧凑的{ACTION_CARD_SPEC}"
         )
     except Exception:
-        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线与百分比台阶线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并列出台阶线价格与差值几个点、5日/89日均量线观测结果，并在末尾更新{ACTION_CARD_SPEC}）"
+        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线与百分比台阶线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并列出台阶线价格与差值几个点、5日/89日均量线观测结果及均线当天/五天前评分，并在末尾更新{ACTION_CARD_SPEC}）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答、锚定当前启用基准的百分比台阶线（附价格及当前差值几个点）、成交量是否达到5日线与89日线观测结论，以及买卖止损价位卡。"}
+        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答、锚定当前启用基准的百分比台阶线（附价格及当前差值几个点）、成交量是否达到5日线与89日线观测结论、紧邻量能展示的均线当天分数与五天前分数，以及买卖止损价位卡。"}
     ] + patched_messages
 
-    reply = call_zhipu(full_messages, max_tokens=1300)
+    reply = call_zhipu(full_messages, max_tokens=1400)
     elapsed = round(time.time() - t0, 1)
     return {
         "reply": reply,
@@ -975,7 +1037,7 @@ def index_page():
   .meta { font-size: 0.82rem; color: #94a3b8; border-bottom: 1px solid #334155; padding-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
   .ruler-grid { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 6px; align-items: stretch; }
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; display: flex; align-items: center; }
-  .vol-ruler { background: #064e3b; border: 1px solid #059669; color: #6ee7b7; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; display: flex; align-items: center; }
+  .vol-ruler { background: #064e3b; border: 1px solid #059669; color: #6ee7b7; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .zz-ruler { background: #1e1b4b; border: 1px solid #6366f1; color: #c7d2fe; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
   .zz-quick-btn { background: #4f46e5; color: #fff; border: none; border-radius: 5px; padding: 3px 8px; font-size: 0.76rem; min-height: 26px; width: auto; cursor: pointer; }
   .zz-quick-btn:hover { background: #4338ca; }
@@ -1063,7 +1125,7 @@ def index_page():
     <div id="guide-drawer" class="guide-drawer">
       <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
         <span>💡 五维量价与百分比台阶线大白话用法速查（全口径前复权）</span>
-        <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">口诀：收盘站上或回踩台阶线，必须看5日/89日量能配合</span>
+        <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">口诀：收盘站上或回踩台阶线，看5日/89日量能与均线评分</span>
       </div>
       <div class="guide-grid">
         <div class="guide-item">
@@ -1071,8 +1133,8 @@ def index_page():
           <span>初次研判默认以 <b>LLVBARS</b> 周期大底（或手动起涨日）为锚，同时展示 <b>ZigZag 显著波谷基准低点</b>；输出每级台阶前复权价与当前差值（几个点），追问可一键切换重算。</span>
         </div>
         <div class="guide-item">
-          <strong>2. 5日 & 89日均量线观测（辨资金真启动）</strong>
-          <span><b>5日均量线</b>代表短期交投活跃度，<b>89日均量线</b>代表中长期主力资金水位线。放量突破台阶线时，若同时站上 5日与89日均量线，真突破概率大幅提升。</span>
+          <strong>2. 5日/89日均量线 + 均线方向评分（100分制）</strong>
+          <span><b>5日/89日均量线</b>核查资金水位；<b>均线方向评分</b>按 MA5(10)+MA10(10)+MA20(10)+MA60(20)+MA120(20)+MA250(30) 向上斜率计分，对比<b>当天分数与五天前分数</b>辨别趋势加速或退潮。</span>
         </div>
         <div class="guide-item">
           <strong>3. 威科夫量价（抓主力意图）</strong>
@@ -1102,7 +1164,7 @@ def index_page():
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div class="progress-sub" id="progress-sub">正在严格按前复权测算台阶线价差几个点、同步核查 5日均量线与 89日均量线...</div>
+    <div class="progress-sub" id="progress-sub">正在测算台阶线价差几个点、5日/89日均量线达标情况及均线方向当天与五天前评分...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -1176,7 +1238,7 @@ function quickFollowupWithZigzag() {
   modeSel.value = 'zigzag';
   if (!input.value.trim()) {
     const zzLabel = currentZzInfo ? `${currentZzInfo.zz_base_low}元(${currentZzInfo.zz_base_date})` : 'ZigZag波谷';
-    input.value = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（附价格与当前差值几个点），结合5日/89日均量线评估最新买卖止损价位`;
+    input.value = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（附价格与当前差值几个点），结合5日/89日均量线与均线趋势评分评估最新买卖止损价位`;
   }
   sendFollowup();
 }
@@ -1206,15 +1268,15 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步前复权快照、计算台阶线价差与 5日/89日均量线...';
+      pStage.innerText = '📡 阶段 1/3：同步前复权快照、计算台阶线价差、双均量线与均线评分...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
-      pSub.innerText = '正在测算每级台阶价格与当前差值百分比（几个点）、5日及89日均量线达标状态...';
+      pSub.innerText = '正在测算台阶线差值几个点、5日/89日均量线达标情况及当天/五天前均线评分...';
     } else if (numSec <= 14.0) {
       pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【大白话交易卡】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
       pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
-      pSub.innerText = '正在交叉验证前复权宏观波段结构、台阶线价差与双均量线信号...';
+      pSub.innerText = '正在交叉验证前复权宏观波段结构、台阶线价差、双均量线与均线评分...';
     } else {
       const remain = Math.max(0, (50 - numSec)).toFixed(0);
       pStage.innerText = '⚡ 阶段 3/3：云端实例唤醒中...';
@@ -1601,7 +1663,7 @@ async function sendFollowup() {
   if (!text) {
     if (useZigzag) {
       const zzLabel = currentZzInfo ? `${currentZzInfo.zz_base_low}元(${currentZzInfo.zz_base_date})` : 'ZigZag波谷';
-      text = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（附价格与当前差值几个点），结合5日/89日均量线评估最新买卖止损价位`;
+      text = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（附价格与当前差值几个点），结合5日/89日均量线与均线趋势评分评估最新买卖止损价位`;
     } else {
       return;
     }
