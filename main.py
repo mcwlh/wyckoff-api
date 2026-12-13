@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.2.0")
+app = FastAPI(title="A股研判终端", version="6.2.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,7 +42,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.2.0"}
+    return {"status": "ok", "version": "6.2.1"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -147,6 +147,62 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
         except Exception:
             pass
     return ""
+
+def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
+    """
+    与通达信客户端 100% 同源的前复权日线接口（fqt=1，精确除权除息乘法前复权）：
+    解决比例复权/Baostock复权导致早期分红价位偏差（如 002078 20221101 低点通达信为 8.74元）。
+    """
+    code_num, suffix = ts_code.split(".")
+    secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
+    url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+    params = {
+        "secid": secid,
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        "klt": "101",  # 日K
+        "fqt": "1",    # 1 = 前复权（与通达信前复权完全一致）
+        "beg": start_date,
+        "end": end_date,
+        "lmt": "10000"
+    }
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": "https://quote.eastmoney.com/"
+    }
+    resp = requests.get(url, params=params, headers=headers, timeout=8).json()
+    data_obj = resp.get("data") or {}
+    klines = data_obj.get("klines") or []
+    if not klines:
+        raise RuntimeError("东方财富前复权日线返回为空")
+
+    if data_obj.get("name") and ts_code not in NAME_CACHE:
+        NAME_CACHE[ts_code] = str(data_obj["name"]).strip()
+
+    rows = []
+    for item in klines:
+        # 格式: 日期,开盘,收盘,最高,最低,成交量(手),成交额(元),振幅,涨跌幅,涨跌额,换手率
+        parts = item.split(",")
+        if len(parts) >= 9:
+            rows.append({
+                "trade_date": parts[0].replace("-", ""),
+                "open": float(parts[1]),
+                "close": float(parts[2]),
+                "high": float(parts[3]),
+                "low": float(parts[4]),
+                "vol": float(parts[5]) * 100.0,  # 手 -> 股
+                "amount": float(parts[6]),
+                "pct_chg": float(parts[8])
+            })
+
+    df = pd.DataFrame(rows)
+    if df.empty:
+        raise RuntimeError("东方财富前复权日线解析为空")
+
+    df = df[df["vol"] > 0].sort_values("trade_date").reset_index(drop=True)
+    for col in ["open", "high", "low", "close", "pct_chg"]:
+        df[col] = df[col].round(2)
+    return df[["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]]
 
 def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     if not TUSHARE_TOKEN:
@@ -294,12 +350,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
     100% 对齐通达信客户端公式：
     最低:=TROUGHBARS(L, 45, 1);
     低价:=REF(L, BARSLAST(最低=0));
-    规则：
-    1. 在上市以来的全量前复权 LOW 序列上运行 N% 之字转向（ZIG）；
-    2. 每次前高回撤 >= N% 后确立波峰并进入下行找底段；每次前低反弹 >= N% 后确立波谷并进入上行找顶段；
-    3. 通达信中处于当前下行找底段的极低点（L_CUR，即最新一段下跌触底点）同样触发 TROUGHBARS=0，
-       因此当 latest_trough 存在时（无论是已反转确认的波谷还是当前最新下跌段最低点），
-       BARSLAST(最低=0) 均指向该最新波谷低点。
     """
     lows = df["low"].values
     dates = df["trade_date"].astype(str).values
@@ -312,7 +362,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
     ext_idx = 0
     ext_val = float(lows[0])
 
-    # 初始从第0根出发，同时跟踪初始最低和初始最高
     init_min_idx = 0
     init_min_val = float(lows[0])
     init_max_idx = 0
@@ -350,7 +399,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_val = v
                 ext_idx = i
             elif ext_val > 0 and (ext_val - v) / ext_val * 100.0 >= zigzag_pct:
-                # 前高已回撤 >= zigzag_pct%，确认波峰，转入下行找波谷
                 trend = -1
                 ext_val = v
                 ext_idx = i
@@ -359,7 +407,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_val = v
                 ext_idx = i
             elif ext_val > 0 and (v - ext_val) / ext_val * 100.0 >= zigzag_pct:
-                # 前低已反弹 >= zigzag_pct%，确认波谷，转入上行找波峰
                 troughs.append({
                     "idx": ext_idx,
                     "price": round(ext_val, 2),
@@ -370,8 +417,6 @@ def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optio
                 ext_val = v
                 ext_idx = i
 
-    # 通达信 ZIG/TROUGHBARS 末段规则：若当前正处于下行找底段(trend == -1)，
-    # 其当前极低点 ext_idx 即通达信当前标记的 TROUGHBARS=0 位置
     if trend == -1:
         troughs.append({
             "idx": ext_idx,
@@ -865,7 +910,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v620")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v621")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -883,19 +928,31 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     is_realtime_patched = False
 
     if freq == "d":
-        # 全量拉取自上市以来前复权日线（19900101至今），保证通达信 TROUGHBARS(L,45,1) 递推起点100%一致
+        # 全量拉取自上市以来前复权日线（19900101至今），优先使用与通达信100%同源的精准前复权源
         s_str, e_str = "19900101", end_dt.strftime("%Y%m%d")
-        if TUSHARE_TOKEN:
-            source = "Tushare前复权"
+        df = None
+        source = ""
+
+        # 第1优先级：东方财富同源精准前复权（fqt=1，与通达信前复权价分毫不差）
+        try:
+            df = fetch_from_eastmoney_tdx(ts_code, s_str, e_str)
+            source = "通达信同源前复权"
+        except Exception:
+            df = None
+
+        # 第2优先级：Tushare 前复权兜底
+        if df is None and TUSHARE_TOKEN:
             try:
                 df = fetch_from_tushare(ts_code, s_str, e_str)
+                source = "Tushare前复权"
             except Exception:
-                source = "Baostock前复权"
-                df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
-        else:
-            source = "Baostock前复权"
+                df = None
+
+        # 第3优先级：Baostock 前复权兜底
+        if df is None:
             try:
                 df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
+                source = "Baostock前复权"
             except Exception as e2:
                 raise HTTPException(status_code=502, detail=f"前复权行情获取失败: {str(e2)}")
 
