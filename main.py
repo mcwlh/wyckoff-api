@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="5.9.0")
+app = FastAPI(title="A股研判终端", version="6.0.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +40,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "5.9.0"}
+    return {"status": "ok", "version": "6.0.1"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -154,7 +154,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,open,high,low,close,vol,amount,pct_chg"
     }
-    resp = requests.post(url, json=payload_daily, timeout=6).json()
+    resp = requests.post(url, json=payload_daily, timeout=8).json()
     if resp.get("code") != 0 or not resp.get("data", {}).get("items"):
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
     df = pd.DataFrame(resp["data"]["items"], columns=resp["data"]["fields"])
@@ -165,7 +165,7 @@ def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataF
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,adj_factor"
     }
-    resp_adj = requests.post(url, json=payload_adj, timeout=6).json()
+    resp_adj = requests.post(url, json=payload_adj, timeout=8).json()
     if resp_adj.get("code") != 0 or not resp_adj.get("data", {}).get("items"):
         raise RuntimeError("Tushare 复权因子获取失败，回退至 Baostock 前复权源")
 
@@ -284,6 +284,79 @@ def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, An
 
     return pivots
 
+def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
+    """
+    严格还原通达信公式：
+    最低:=TROUGHBARS(L, 45, 1);
+    低价:=REF(L, BARSLAST(最低=0));
+    即基于 LOW 序列做 zigzag_pct% 之字转向，取最近一次已完成反弹确认的波谷(TROUGH)。
+    """
+    lows = df["low"].values
+    dates = df["trade_date"].astype(str).values
+    n = len(df)
+    if n < 5:
+        return None
+
+    confirmed_troughs: List[Dict[str, Any]] = []
+    trend = 0
+    cand_low_idx = 0
+    cand_low = float(lows[0])
+    cand_high_idx = 0
+    cand_high = float(lows[0])
+
+    for i in range(1, n):
+        l = float(lows[i])
+        if trend == 0:
+            if l < cand_low:
+                cand_low = l
+                cand_low_idx = i
+            if l > cand_high:
+                cand_high = l
+                cand_high_idx = i
+
+            up_pct = (l - cand_low) / cand_low * 100.0 if cand_low > 0 else 0.0
+            dn_pct = (cand_high - l) / cand_high * 100.0 if cand_high > 0 else 0.0
+            if up_pct >= zigzag_pct and cand_low_idx < i:
+                confirmed_troughs.append({
+                    "idx": cand_low_idx,
+                    "price": round(cand_low, 2),
+                    "date": dates[cand_low_idx],
+                    "bars_ago": (n - 1) - cand_low_idx
+                })
+                trend = 1
+                cand_high = l
+                cand_high_idx = i
+            elif dn_pct >= zigzag_pct and cand_high_idx < i:
+                trend = -1
+                cand_low = l
+                cand_low_idx = i
+        elif trend == 1:
+            if l >= cand_high:
+                cand_high = l
+                cand_high_idx = i
+            elif cand_high > 0 and (cand_high - l) / cand_high * 100.0 >= zigzag_pct:
+                trend = -1
+                cand_low = l
+                cand_low_idx = i
+        elif trend == -1:
+            if l <= cand_low:
+                cand_low = l
+                cand_low_idx = i
+            elif cand_low > 0 and (l - cand_low) / cand_low * 100.0 >= zigzag_pct:
+                confirmed_troughs.append({
+                    "idx": cand_low_idx,
+                    "price": round(cand_low, 2),
+                    "date": dates[cand_low_idx],
+                    "bars_ago": (n - 1) - cand_low_idx
+                })
+                trend = 1
+                cand_high = l
+                cand_high_idx = i
+
+    if confirmed_troughs:
+        return confirmed_troughs[-1]
+    return None
+
 def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: float = 8.0) -> str:
     sub = df.tail(lookback).reset_index(drop=True)
     n = len(sub)
@@ -311,26 +384,27 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
         lines.append(f"- 道氏/波浪核心拐点序列(前复权)：{seq_str}")
     return "\n".join(lines)
 
+# 严格对齐最新通达信公式倍数（去除0.876画线，保留中间层基准×9=2.116翻倍线 + 1.035至10.35全套台阶）
 PCT_LEVEL_SPECS = [
-    (0.876, "-12.4%(硬止损防线)"),
-    (1.000, "0%(波段低点基准)"),
-    (1.035, "+3.5%(03%首道突破线)"),
-    (1.160, "+16%(16%台阶)"),
-    (1.250, "+25%(25%台阶)"),
-    (1.340, "+34%(34%台阶)"),
-    (1.500, "+50%(50%半倍台阶)"),
-    (1.670, "+67%(67%台阶)"),
-    (1.870, "+87%(87%台阶)"),
-    (2.280, "+128%(128%翻倍强阻)"),
-    (3.280, "+228%(228%台阶)"),
-    (3.470, "+247%(247%台阶)"),
-    (4.230, "+323%(323%台阶)"),
-    (5.570, "+457%(457%台阶)"),
-    (6.890, "+589%(589%台阶)"),
-    (7.360, "+636%(636%台阶)"),
-    (8.720, "+772%(772%台阶)"),
-    (9.230, "+823%(823%台阶)"),
-    (10.350, "+935%(935%台阶)")
+    (1.000, "0%(波谷低点基准)"),
+    (1.035, "+3.5%(03％首道突破)"),
+    (1.160, "+16%(16％台阶)"),
+    (1.250, "+25%(25％台阶)"),
+    (1.340, "+34%(34％台阶)"),
+    (1.500, "+50%(50％半倍台阶)"),
+    (1.670, "+67%(67％台阶)"),
+    (1.870, "+87%(87％台阶)"),
+    (2.116, "+111.6%(公式翻倍线·低价+中间层×9)"),
+    (2.280, "+128%(128％台阶)"),
+    (3.280, "+228%(228％台阶)"),
+    (3.470, "+247%(247％台阶)"),
+    (4.230, "+323%(323％台阶)"),
+    (5.570, "+457%(457％台阶)"),
+    (6.890, "+589%(589％台阶)"),
+    (7.360, "+636%(636％台阶)"),
+    (8.720, "+772%(772％台阶)"),
+    (9.230, "+823%(823％台阶)"),
+    (10.350, "+935%(935％台阶)")
 ]
 
 def fmt_diff_pct(latest_close: float, target_price: float) -> str:
@@ -343,9 +417,12 @@ def fmt_diff_pct(latest_close: float, target_price: float) -> str:
 
 def build_levels_for_base(base_low: float, latest_close: float, latest_low: float, latest_high: float, prev_close: float) -> Dict[str, Any]:
     cur_gain_pct = round((latest_close - base_low) / base_low * 100.0, 2)
+    mid_step = round(base_low - (base_low * 0.876), 4)
+    double_target = round(base_low + mid_step * 9.0, 2)
+
     levels = []
     for m, lbl in PCT_LEVEL_SPECS:
-        p = round(base_low * m, 2)
+        p = double_target if abs(m - 2.116) < 1e-6 else round(base_low * m, 2)
         diff_pct = round((latest_close - p) / p * 100.0, 2) if p > 0 else 0.0
         role_tag = "下方支撑" if p <= latest_close else "上方压力"
         levels.append({
@@ -376,13 +453,14 @@ def build_levels_for_base(base_low: float, latest_close: float, latest_low: floa
         elif prev_close >= p > latest_close:
             triggers.append(f"【收盘跌破防线】昨收({prev_close})在 {lbl}({p}元) 上方，最新收盘({latest_close})已跌破该线（{lv['diff_desc']}）！")
 
-    # 精选当前价格上下最贴近的支撑与压力台阶（最多下方3条、上方3条）
     support_nearby = below_levels[-3:] if below_levels else []
     resistance_nearby = above_levels[:3] if above_levels else []
     relevant_levels = support_nearby + resistance_nearby
 
     return {
         "cur_gain_pct": cur_gain_pct,
+        "mid_step": mid_step,
+        "double_target": double_target,
         "nearest_support": nearest_support,
         "nearest_resistance": nearest_resistance,
         "support_nearby": support_nearby,
@@ -395,8 +473,8 @@ def compute_pct_levels(
     df: pd.DataFrame,
     lookback_bars: int = 120,
     anchor_input: str = "",
-    zigzag_pct: float = 15.0,
-    use_zigzag_as_primary: bool = False
+    trough_pct: float = 45.0,
+    use_alt_llv: bool = False
 ) -> Dict[str, Any]:
     lows = df["low"].values
     highs = df["high"].values
@@ -409,44 +487,42 @@ def compute_pct_levels(
     latest_high = float(highs[-1])
     prev_close = float(closes[-2]) if n >= 2 else latest_close
 
-    zz_start = max(0, n - max(lookback_bars, 220))
-    df_zz = df.iloc[zz_start:].reset_index(drop=True)
-    zz_pivots = find_zigzag_pivots(df_zz, zigzag_pct=zigzag_pct)
-    zz_lows = df_zz["low"].values
-    zz_dates = df_zz["trade_date"].astype(str).values
-
-    valid_troughs = [
-        p for p in zz_pivots
-        if p["type"] in ("L", "L_CUR") and np.min(zz_lows[p["idx"]:]) >= p["price"] * 0.998
-    ]
-    if valid_troughs:
-        chosen_zz = valid_troughs[-1]
-        zz_idx_local = chosen_zz["idx"]
-        zz_base_low = float(zz_lows[zz_idx_local])
-        zz_base_date = zz_dates[zz_idx_local]
-        zz_bars_ago = (len(df_zz) - 1) - zz_idx_local
-        zz_mode_desc = f"ZigZag({zigzag_pct:.0f}%反转波谷)"
+    # 1. 通达信核心公式：最低:=TROUGHBARS(L, 45, 1); 低价:=REF(L, BARSLAST(最低=0));
+    trough_res = find_tdx_troughbars_low(df, zigzag_pct=trough_pct)
+    if trough_res is not None:
+        tb_base_low = trough_res["price"]
+        tb_base_date = trough_res["date"]
+        tb_bars_ago = trough_res["bars_ago"]
+        tb_mode_desc = f"TROUGHBARS(L,{trough_pct:.0f},1)波谷低价"
     else:
-        fallback_start = max(0, n - 60)
-        rel_fb = int(np.argmin(lows[fallback_start:]))
-        fb_idx = fallback_start + rel_fb
-        zz_base_low = float(lows[fb_idx])
-        zz_base_date = dates[fb_idx]
-        zz_bars_ago = (n - 1) - fb_idx
-        zz_mode_desc = f"ZigZag兜底(近{min(n, 60)}周期低点)"
+        tb_idx = int(np.argmin(lows))
+        tb_base_low = round(float(lows[tb_idx]), 2)
+        tb_base_date = dates[tb_idx]
+        tb_bars_ago = (n - 1) - tb_idx
+        tb_mode_desc = f"TROUGHBARS({trough_pct:.0f}%)未触发·兜底区间低点"
 
-    zz_calc = build_levels_for_base(zz_base_low, latest_close, latest_low, latest_high, prev_close)
+    # 2. 备选局部窗口低点：LLVBARS(LOW, lookback_bars)
+    eff_n = max(lookback_bars, 20)
+    start_idx = max(0, n - eff_n)
+    rel_idx = int(np.argmin(lows[start_idx:]))
+    llv_idx = start_idx + rel_idx
+    llv_base_low = round(float(lows[llv_idx]), 2)
+    llv_base_date = dates[llv_idx]
+    llv_bars_ago = (n - 1) - llv_idx
+    llv_mode_desc = f"近{min(n, eff_n)}周期LLV局部低点"
+    llv_calc = build_levels_for_base(llv_base_low, latest_close, latest_low, latest_high, prev_close)
 
+    # 3. 确定当前启用的主标尺（默认即 TROUGHBARS(L,45,1)，支持手动输入覆盖或追问切换局部LLV）
     base_low = None
     base_date = ""
     bars_ago = 0
     anchor_mode = ""
 
-    if use_zigzag_as_primary:
-        base_low = zz_base_low
-        base_date = zz_base_date
-        bars_ago = zz_bars_ago
-        anchor_mode = f"追问切换·{zz_mode_desc}"
+    if use_alt_llv:
+        base_low = llv_base_low
+        base_date = llv_base_date
+        bars_ago = llv_bars_ago
+        anchor_mode = f"追问切换·{llv_mode_desc}"
     else:
         clean_anchor = anchor_input.strip().replace("-", "").replace("/", "")
         if clean_anchor:
@@ -470,17 +546,15 @@ def compute_pct_levels(
                     pass
 
         if base_low is None:
-            eff_n = max(lookback_bars, 20)
-            start_idx = max(0, n - eff_n)
-            rel_idx = int(np.argmin(lows[start_idx:]))
-            trough_idx = start_idx + rel_idx
-            base_low = float(lows[trough_idx])
-            base_date = dates[trough_idx]
-            bars_ago = (n - 1) - trough_idx
-            anchor_mode = f"LLVBARS近{min(n, eff_n)}周期前复权大底"
+            base_low = tb_base_low
+            base_date = tb_base_date
+            bars_ago = tb_bars_ago
+            anchor_mode = tb_mode_desc
 
     main_calc = build_levels_for_base(base_low, latest_close, latest_low, latest_high, prev_close)
     cur_gain_pct = main_calc["cur_gain_pct"]
+    mid_step = main_calc["mid_step"]
+    double_target = main_calc["double_target"]
     nearest_support = main_calc["nearest_support"]
     nearest_resistance = main_calc["nearest_resistance"]
     support_nearby = main_calc["support_nearby"]
@@ -489,31 +563,32 @@ def compute_pct_levels(
     relevant_levels = main_calc["relevant_levels"]
 
     ago_str = f"，距今 {bars_ago} 根K线" if bars_ago >= 0 else ""
-    zz_ago_str = f"，距今 {zz_bars_ago} 根K线"
+    llv_ago_str = f"，距今 {llv_bars_ago} 根K线"
 
     sup_lines_str = "\n  * ".join([
         f"[下方支撑] {lv['label']} = **{lv['price']}元**（{lv['diff_desc']}）"
         for lv in reversed(support_nearby)
-    ]) if support_nearby else "  * 暂无更低台阶"
+    ]) if support_nearby else "  * 当前处于基准低点附近，暂无更低台阶"
 
     res_lines_str = "\n  * ".join([
         f"[上方压力] {lv['label']} = **{lv['price']}元**（{lv['diff_desc']}）"
         for lv in resistance_nearby
     ]) if resistance_nearby else "  * 已突破所有预设台阶"
 
-    zz_rel_str = " ｜ ".join([
+    llv_rel_str = " ｜ ".join([
         f"[{lv['role']}]{lv['label']}:{lv['price']}元({lv['diff_desc']})"
-        for lv in zz_calc["relevant_levels"]
+        for lv in llv_calc["relevant_levels"]
     ])
 
     summary_lines = [
         f"【波段低点百分比台阶公式测算 (当前启用主标尺：{anchor_mode} · 全前复权)】",
-        f"- 基准波段低点(前复权)：{base_low}元（{base_date}{ago_str}） ｜ 最新前复权收盘价：**{latest_close}元**（累计涨幅 +{cur_gain_pct}%）",
+        f"- 基准波谷低价(前复权)：{base_low}元（{base_date}{ago_str}） ｜ 最新前复权收盘价：**{latest_close}元**（幅度 +{cur_gain_pct}%）",
+        f"- 公式内置中间层参数：中间层基准 = `{mid_step}元`（低价 - 低价×0.876） ｜ 公式翻倍线(低价+中间层×9) = **{double_target}元**",
         f"- 【唯一紧邻下方支撑（必须 <= {latest_close}元）】：{nearest_support['label']} = **{nearest_support['price']}元**（{nearest_support['diff_desc']}）",
         f"- 【唯一紧邻上方压力（必须 > {latest_close}元）】：{nearest_resistance['label']} = **{nearest_resistance['price']}元**（{nearest_resistance['diff_desc']}）",
         f"- 当前价下方支撑台阶列表（严禁把上方高价台阶写成支撑）：\n  * {sup_lines_str}",
         f"- 当前价上方压力台阶列表（严禁把上方压力写成支撑）：\n  * {res_lines_str}",
-        f"- 【备选参照 · {zz_mode_desc}基准低点】：{zz_base_low}元（{zz_base_date}{zz_ago_str}，累计 +{zz_calc['cur_gain_pct']}%；紧邻支撑 {zz_calc['nearest_support']['price']}元 / 紧邻压力 {zz_calc['nearest_resistance']['price']}元；台阶：{zz_rel_str}）"
+        f"- 【备选参照 · {llv_mode_desc}】：{llv_base_low}元（{llv_base_date}{llv_ago_str}，累计 +{llv_calc['cur_gain_pct']}%；紧邻支撑 {llv_calc['nearest_support']['price']}元 / 紧邻压力 {llv_calc['nearest_resistance']['price']}元；台阶：{llv_rel_str}）"
     ]
     if triggers:
         summary_lines.append("- ⚡ 最新K线触发的百分比线信号：\n  * " + "\n  * ".join(triggers))
@@ -524,7 +599,7 @@ def compute_pct_levels(
         )
 
     ui_banner = (
-        f"📐 [前复权] 主锚点 {base_low}元 ({base_date} · +{cur_gain_pct}%) ｜ "
+        f"📐 [TROUGHBARS(45)·前复权] 低价 {base_low}元 ({base_date} · +{cur_gain_pct}% · 翻倍线{double_target}元) ｜ "
         f"下方支撑 {nearest_support['price']}元 ({nearest_support['diff_desc']}) ｜ "
         f"上方压力 {nearest_resistance['price']}元 ({nearest_resistance['diff_desc']})"
     )
@@ -534,15 +609,17 @@ def compute_pct_levels(
         "base_date": base_date,
         "anchor_mode": anchor_mode,
         "cur_gain_pct": cur_gain_pct,
+        "mid_step": mid_step,
+        "double_target": double_target,
         "nearest_support": nearest_support,
         "nearest_resistance": nearest_resistance,
         "triggers": triggers,
         "relevant_levels": relevant_levels,
-        "zz_base_low": zz_base_low,
-        "zz_base_date": zz_base_date,
-        "zz_gain_pct": zz_calc["cur_gain_pct"],
-        "zz_support": zz_calc["nearest_support"],
-        "zz_resistance": zz_calc["nearest_resistance"],
+        "alt_base_low": llv_base_low,
+        "alt_base_date": llv_base_date,
+        "alt_gain_pct": llv_calc["cur_gain_pct"],
+        "alt_support": llv_calc["nearest_support"],
+        "alt_resistance": llv_calc["nearest_resistance"],
         "ui_banner": ui_banner,
         "prompt_block": "\n".join(summary_lines)
     }
@@ -599,7 +676,6 @@ def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
     n = len(df)
     sub = df.tail(window).reset_index(drop=True)
     max_vol = float(sub["vol"].max())
-    # BARSLAST: 若多根K线达到最大量，取最近一根出现的位置
     matched_indices = sub.index[sub["vol"] == max_vol].tolist()
     peak_pos = matched_indices[-1] if matched_indices else (len(sub) - 1)
     bars_ago = (len(sub) - 1) - peak_pos
@@ -671,7 +747,7 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
     ma5_wan = round(ma5_vol / 10000.0, 2) if ma5_vol > 0 else 0.0
     ma89_wan = round(ma89_vol / 10000.0, 2) if ma89_vol > 0 else 0.0
 
-    # 2. 均线方向评分（当天分数、五天前分数，不用 vs，直接并列展示）
+    # 2. 均线方向评分（当天分数、五天前分数，直接并列展示）
     today_score = int(latest["ma_score"])
     if len(df) >= 5:
         five_days_ago_row = df.iloc[-5]
@@ -718,10 +794,9 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         nx_pos_label = "样本不足"
         nx_signal = ""
 
-    # 4. 决策线（半年内顶格量收盘价 REF(C, BARSLAST(VOL=HHV(VOL,120)))）
+    # 4. 决策线（半年内顶格量收盘价）
     jc_info = compute_juece_line(df, window=120)
 
-    # 统一整合提示词文本（牛熊、决策线、当天、五天前、量能全部放在一块）
     prompt_text = (
         f"【核心五合一观测区：牛熊线 ｜ 决策线 ｜ 当天分数 ｜ 五天前分数 ｜ 量能（周期：{freq_label}）】\n"
         f"1. 🐂🐻 **牛熊线(1.06×AHC22，前复权)**：**{nx_price}元** ｜ 当前收盘 {cur_close}元（**{nx_pos_label}**，{nx_signal}）\n"
@@ -734,7 +809,6 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
     tag_89 = f"89均量:{'达标' if hit_89 else '未达'}({ratio_89}x)" if ratio_89 is not None else "89均量:N/A"
     jc_tag = f"决策线:{jc_info['juece_price']}元({'站上' if jc_info['is_above'] else '线下'}{jc_info['diff_str']})"
 
-    # 顶部UI统一单块紧凑看板
     ui_core_banner = (
         f"🐂🐻 牛熊线：{nx_price}元({nx_pos_label})  ｜  "
         f"🧭 {jc_tag}({jc_info['peak_date']})  ｜  "
@@ -772,7 +846,7 @@ FREQ_LABELS = {
 }
 
 @app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = "", use_zigzag: bool = False):
+def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = "", use_alt_llv: bool = False):
     try:
         ts_code, bs_code, sina_code = normalize_code(symbol)
     except ValueError as e:
@@ -782,7 +856,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_zigzag, "v590")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v601")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -810,7 +884,8 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
                     extra_days = diff_cal + 30
             except ValueError:
                 pass
-        lookback_cal_days = max(int(days * 1.6) + 320, 580, extra_days)
+        # 拉取至少 1150 自然日（约 3年+ / 760+ 交易日），确保 TROUGHBARS(L,45,1) 跨年度完整回溯波谷
+        lookback_cal_days = max(int(days * 1.6) + 320, 1150, extra_days)
         start_dt = end_dt - timedelta(days=lookback_cal_days)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         if TUSHARE_TOKEN:
@@ -881,8 +956,8 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         df,
         lookback_bars=pct_lookback,
         anchor_input=clean_anchor,
-        zigzag_pct=15.0 if freq == "d" else 4.0,
-        use_zigzag_as_primary=use_zigzag
+        trough_pct=45.0 if freq == "d" else 12.0,
+        use_alt_llv=use_alt_llv
     )
 
     micro_bars = min(max(days, 20), 25) if freq == "d" else min(days, 30)
@@ -938,11 +1013,11 @@ def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2600) -> str:
         raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
 ACTION_CARD_SPEC = """
-【大白话交易参考卡】（所有价位严格采用前复权价格，锚定最新K线与当前选定基准的百分比台阶线、牛熊线及决策线）：
+【大白话交易参考卡】（所有价位严格采用前复权价格，锚定最新K线与当前选定基准的百分比台阶线、翻倍线、牛熊线及决策线）：
 - **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体前复权台阶价位、牛熊线与决策线位置、量能达标状态）
 - **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
-- **买点触发条件**：回踩 **XX.XX元**（前复权，必须严格低于当前价的下方支撑台阶/牛熊线/决策线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（前复权，必须严格高于当前价的上方压力台阶/决策线，量能同步达标5日/89日均量线）确认突破再进
-- **硬止损与目标位**：收盘跌破 **XX.XX元**（前复权，必须严格低于当前价的下方支撑位或0.876止损线）无条件止损；往上第一目标先看 **XX.XX元**（前复权，必须严格高于当前价的上方压力位）"""
+- **买点触发条件**：回踩 **XX.XX元**（前复权，必须严格低于当前价的下方支撑台阶/牛熊线/决策线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（前复权，必须严格高于当前价的上方压力台阶/翻倍线/决策线，量能同步达标5日/89日均量线）确认突破再进
+- **硬止损与目标位**：收盘跌破 **XX.XX元**（前复权，必须严格低于当前价的下方支撑位或波谷低价防线）无条件止损；往上第一目标先看 **XX.XX元**（前复权，必须严格高于当前价的上方压力位）"""
 
 DUAL_OUTPUT_SPEC = f"""
 【严格双段输出格式要求】
@@ -951,7 +1026,7 @@ DUAL_OUTPUT_SPEC = f"""
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
 第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量价与逐日/逐K线深度研判（全前复权）】
-- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、百分比台阶价位与差值百分比、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
+- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、`vol_ratio89`、均线方向评分 `ma_score`、OBV数值、MA20/MA50）：
   1. **百分比台阶线、牛熊线与决策线博弈及近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线、牛熊分界线及半年顶格量决策线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
@@ -960,7 +1035,7 @@ DUAL_OUTPUT_SPEC = f"""
 ===PRO_DETAIL===
 
 第二部分（放在 `===PRO_DETAIL===` 之后）：【大白话速览与交易参考卡】
-- 必须说通俗大白话！结合【宏观大局视野】定方向，结合【百分比台阶线】【牛熊线】【决策线】与【近期K线明细】定短线买卖点！
+- 必须说通俗大白话！结合【宏观大局视野】定方向，结合【TROUGHBARS(45)百分比台阶线】【牛熊线】【决策线】与【近期K线明细】定短线买卖点！
 - 必须完整包含以下 5 个模块（**缺一不可**）：
   1. **一句话核心结论**：当前在哪个前复权百分比台阶、牛熊线与决策线附近博弈、结合大周期与量能是真突破还是诱多、散户该怎么应对。
   2. **核心五合一观测指标（牛熊线 · 决策线 · 当天分数 · 五天前分数 · 量能）**：
@@ -970,7 +1045,7 @@ DUAL_OUTPUT_SPEC = f"""
        * **🎯 均线方向评分(100分制)**：直接并列展示 **当天分数：XX分** ｜ **五天前分数：XX分**（不要写 vs，附各均线得分明细）。
        * **📊 量能双均线观测**：输出最新成交量（万股），明确判断**是否达到 5日/5周期均量线**（附倍数与差值）以及**是否达到 89日/89周期均量线**（附倍数与差值）。
   3. **当前区间百分比台阶线对照表（严格区分下方支撑与上方压力）**：
-     - 必须分清方向：先列**上方压力台阶**（价格 > 当前收盘价，写明`台阶名称 + 前复权价 + 距该压力还差几个点`），再列**下方支撑台阶**（价格 <= 当前收盘价，写明`台阶名称 + 前复权价 + 当前价高于该支撑几个点`），并明确标出**唯一紧邻上方压力**与**唯一紧邻下方支撑**。
+     - 注明当前基准低价（含 `中间层基准` 与 `翻倍线` 价位），并严格分清方向：先列**上方压力台阶**（价格 > 当前收盘价，写明`台阶名称 + 前复权价 + 距该压力还差几个点`），再列**下方支撑台阶**（价格 <= 当前收盘价，写明`台阶名称 + 前复权价 + 当前价高于该支撑几个点`），并明确标出**唯一紧邻上方压力**与**唯一紧邻下方支撑**。
   4. **五维核心要点速览**：用 5 条简短大白话概括：
      - ① 百分比台阶线、牛熊线与决策线信号
      - ② 威科夫主力动作与量能配合（吸筹/洗盘/诱多）
@@ -993,7 +1068,7 @@ def analyze_stock(req: AnalyzeReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     
-    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, use_zigzag=False)
+    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, use_alt_llv=False)
     lb = data["latest_bar"]
     pct_info = data["pct_info"]
     core_obs = data["core_obs"]
@@ -1003,7 +1078,7 @@ def analyze_stock(req: AnalyzeReq):
     unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
     rt_note = "（含最新实时行情快照拼接，全口径前复权）" if data.get("is_realtime_patched") else "（全口径前复权）"
 
-    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**波段低点百分比台阶线战法、牛熊分界线、顶格量决策线战法**的A股实战派分析专家。
+    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**TROUGHBARS(45)波谷百分比台阶线战法、牛熊分界线、顶格量决策线战法**的A股实战派分析专家。
 标的：**{data['display_title']}**，双视野融合前复权数据如下{rt_note}：
 
 {macro_block}
@@ -1016,7 +1091,7 @@ def analyze_stock(req: AnalyzeReq):
 {data['ohlcv_csv']}
 
 最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']}，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，严格区分下方支撑与上方压力台阶并列出差值几个点，集中展示牛熊线、决策线、当天分数、五天前分数及5日/89日均量线观测，给出买卖参考'}
+用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，集中展示牛熊线、决策线、当天分数、五天前分数及5日/89日均量线观测，给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
@@ -1040,11 +1115,11 @@ def analyze_stock(req: AnalyzeReq):
         "core_banner": core_obs["ui_core_banner"],
         "base_low": pct_info["base_low"],
         "base_date": pct_info["base_date"],
-        "zz_base_low": pct_info["zz_base_low"],
-        "zz_base_date": pct_info["zz_base_date"],
-        "zz_gain_pct": pct_info["zz_gain_pct"],
-        "zz_support": pct_info["zz_support"],
-        "zz_resistance": pct_info["zz_resistance"],
+        "alt_base_low": pct_info["alt_base_low"],
+        "alt_base_date": pct_info["alt_base_date"],
+        "alt_gain_pct": pct_info["alt_gain_pct"],
+        "alt_support": pct_info["alt_support"],
+        "alt_resistance": pct_info["alt_resistance"],
         "elapsed_sec": elapsed,
         "init_prompt": init_prompt,
         "analysis": result_text
@@ -1055,7 +1130,7 @@ class ChatReq(BaseModel):
     days: int = 120
     freq: str = "d"
     anchor: str = ""
-    use_zigzag: bool = False
+    use_alt_llv: bool = False
     code: str = ""
     messages: List[Dict[str, str]]
 
@@ -1074,7 +1149,7 @@ def chat_followup(req: ChatReq):
             days=req.days,
             freq=req.freq,
             anchor=req.anchor,
-            use_zigzag=req.use_zigzag
+            use_alt_llv=req.use_alt_llv
         )
         lb = fresh_data["latest_bar"]
         pct_info = fresh_data["pct_info"]
@@ -1084,8 +1159,8 @@ def chat_followup(req: ChatReq):
         updated_banner = pct_info["ui_banner"]
         updated_core_banner = core_obs["ui_core_banner"]
         mode_hint = (
-            f"【本轮追问已显式切换主标尺为 ZigZag 波谷基准低点：{pct_info['base_low']}元（{pct_info['base_date']}），请严格按此 ZigZag 基准低点对应的百分比台阶线重新评估当前突破/回踩与买卖止损价位！】\n"
-            if req.use_zigzag else ""
+            f"【本轮追问已显式切换主标尺为局部 LLV 周期低点：{pct_info['base_low']}元（{pct_info['base_date']}），请严格按此基准低点对应的百分比台阶线重新评估当前突破/回踩与买卖止损价位！】\n"
+            if req.use_alt_llv else ""
         )
         latest_snippet = (
             f"\n\n{mode_hint}【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分，5周期量比 {lb['vol_ratio']}，89周期量比 {lb['vol_ratio89']})】\n"
@@ -1156,9 +1231,9 @@ def index_page():
   .ruler-grid { display: grid; grid-template-columns: 1fr auto; gap: 8px; margin-top: 6px; align-items: stretch; }
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; display: flex; align-items: center; }
   .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; line-height: 1.55; }
-  .zz-ruler { background: #1e1b4b; border: 1px solid #6366f1; color: #c7d2fe; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-  .zz-quick-btn { background: #4f46e5; color: #fff; border: none; border-radius: 5px; padding: 3px 8px; font-size: 0.76rem; min-height: 26px; width: auto; cursor: pointer; }
-  .zz-quick-btn:hover { background: #4338ca; }
+  .alt-ruler { background: #1e1b4b; border: 1px solid #6366f1; color: #c7d2fe; padding: 7px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .alt-quick-btn { background: #4f46e5; color: #fff; border: none; border-radius: 5px; padding: 3px 8px; font-size: 0.76rem; min-height: 26px; width: auto; cursor: pointer; }
+  .alt-quick-btn:hover { background: #4338ca; }
   .progress-box { background: #1e293b; border: 1px solid #0284c7; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: none; }
   .progress-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.88rem; color: #38bdf8; margin-bottom: 6px; font-weight: bold; }
   .progress-track { width: 100%; height: 5px; background: #0f172a; border-radius: 999px; overflow: hidden; }
@@ -1180,7 +1255,7 @@ def index_page():
   .msg-body ul, .msg-body ol { padding-left: 18px; margin: 3px 0; }
   .msg-body li { margin-bottom: 3px; }
   #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
-  #chat-inner { max-width: 940px; margin: 0 auto; display: grid; grid-template-columns: 215px 1fr 104px; gap: 8px; }
+  #chat-inner { max-width: 940px; margin: 0 auto; display: grid; grid-template-columns: 225px 1fr 104px; gap: 8px; }
   #followup-anchor-mode { font-size: 0.85rem; padding: 6px 8px; background: #1e293b; border-color: #475569; color: #e2e8f0; }
 
   @media (max-width: 720px) {
@@ -1207,12 +1282,12 @@ def index_page():
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如600519)" value="600519">
       <select id="timeframe">
-        <optgroup label="── 黄金推荐周期 (融合半年波段大局) ──">
-          <option value="d:120" selected>近 120 交易日 (半年绝对大底·推荐)</option>
-          <option value="d:60">近 60 交易日 (季度结构·默认120底)</option>
+        <optgroup label="── 黄金推荐周期 (默认TROUGHBARS 45%波谷基准) ──">
+          <option value="d:120" selected>近 120 交易日 (半年观察窗·推荐)</option>
+          <option value="d:60">近 60 交易日 (季度结构观察)</option>
           <option value="d:250">近 250 交易日 (年线大浪背景)</option>
         </optgroup>
-        <optgroup label="── 短线微观盯盘 (自动锁120日大底) ──">
+        <optgroup label="── 短线微观盯盘 (自动锚定45%波谷低价) ──">
           <option value="d:3">近 3 交易日 (超短异动)</option>
           <option value="d:5">近 5 交易日 (周线微观量价)</option>
           <option value="d:10">近 10 交易日 (双周启动验证)</option>
@@ -1227,7 +1302,7 @@ def index_page():
       <button id="btn" onclick="startAnalysis()">开始五维研判</button>
     </div>
     <div class="sub-inputs">
-      <input id="anchor" type="text" placeholder="可选起涨基准: 日期20260409 或 前复权价">
+      <input id="anchor" type="text" placeholder="可选覆盖基准: 日期20260409 或 前复权低价">
       <input id="question" type="text" placeholder="可选关注点（所有价格均以前复权为准，如：前复权成本1480被套怎么办？）">
     </div>
     
@@ -1242,13 +1317,13 @@ def index_page():
 
     <div id="guide-drawer" class="guide-drawer">
       <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
-        <span>💡 五维量价、牛熊线、决策线与百分比台阶线速查（全口径前复权）</span>
+        <span>💡 五维量价、牛熊线、决策线与 TROUGHBARS(45) 台阶线速查（全口径前复权）</span>
         <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">口诀：站稳牛熊线与顶格量决策线，放量突破台阶线</span>
       </div>
       <div class="guide-grid">
         <div class="guide-item">
-          <strong>1. 双基准百分比台阶线（严分支撑与压力）</strong>
-          <span>低于当前价的台阶为<b>下方支撑</b>，高于当前价的台阶为<b>上方压力</b>。初次默认以 LLVBARS 大底为锚，同时展示 ZigZag 波谷低点，追问可一键切换重算。</span>
+          <strong>1. TROUGHBARS(L,45,1) 百分比台阶线</strong>
+          <span>严格按通达信 <b>TROUGHBARS(L,45,1)</b> 锁定45%反转波谷低价（含中间层基准与翻倍线）；低于当前价为<b>下方支撑</b>，高于当前价为<b>上方压力</b>，追问可切局部LLV低点重算。</span>
         </div>
         <div class="guide-item">
           <strong>2. 牛熊线 & 顶格量决策线 & 评分 & 双均量</strong>
@@ -1276,13 +1351,13 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取前复权实时行情、半年波段骨架与双基准低点...</span>
+      <span id="progress-stage">⏳ 正在获取前复权实时行情、TROUGHBARS(45)波谷低价与波段骨架...</span>
       <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div class="progress-sub" id="progress-sub">正在测算台阶线支撑/压力价差、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...</div>
+    <div class="progress-sub" id="progress-sub">正在测算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -1292,9 +1367,9 @@ def index_page():
     </div>
     <div class="ruler-grid">
       <div id="pct-ruler" class="pct-ruler" style="display:none;"></div>
-      <div id="zz-ruler" class="zz-ruler" style="display:none;">
-        <span id="zz-ruler-text"></span>
-        <button class="zz-quick-btn" onclick="quickFollowupWithZigzag()" title="一键按 ZigZag 基准低点重算台阶并追问">以此波谷追问</button>
+      <div id="alt-ruler" class="alt-ruler" style="display:none;">
+        <span id="alt-ruler-text"></span>
+        <button class="alt-quick-btn" onclick="quickFollowupWithAltLlv()" title="一键切换局部LLV窗口低点重算台阶并追问">以此局部底追问</button>
       </div>
     </div>
     <div id="core-ruler" class="core-ruler" style="display:none;"></div>
@@ -1305,8 +1380,8 @@ def index_page():
   <div id="chat-bar">
     <div id="chat-inner">
       <select id="followup-anchor-mode" disabled title="选择追问时使用的百分比台阶基准低点">
-        <option value="default">📐 默认基准(LLV/手动)</option>
-        <option value="zigzag" id="opt-zz-anchor">🌊 ZigZag波谷基准</option>
+        <option value="default">📐 默认基准(TROUGHBARS 45/手动)</option>
+        <option value="alt_llv" id="opt-alt-anchor">📊 局部周期LLV基准</option>
       </select>
       <input id="followup-input" type="text" disabled placeholder="先点上方「开始五维研判」或载入档案，即可多轮追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
       <button id="send-btn" disabled onclick="sendFollowup()">同步追问</button>
@@ -1314,14 +1389,14 @@ def index_page():
   </div>
 
 <script>
-const STORAGE_KEY = 'wyckoff_4d_records_v5';
+const STORAGE_KEY = 'wyckoff_4d_records_v6';
 let chatHistory = [];
 let currentSymbol = "";
 let currentDisplayTitle = "";
 let currentFreq = "d";
 let currentDays = 120;
 let currentAnchor = "";
-let currentZzInfo = null;
+let currentAltInfo = null;
 let currentRecordId = null;
 let timerInterval = null;
 let proPanelCounter = 0;
@@ -1334,29 +1409,29 @@ function toggleGuideDrawer() {
   btn.innerText = isHidden ? '🔼 收起速查' : '📖 指标速查';
 }
 
-function updateZzDisplay(zzInfo) {
-  currentZzInfo = zzInfo || null;
-  const zzRuler = document.getElementById('zz-ruler');
-  const zzText = document.getElementById('zz-ruler-text');
-  const optZz = document.getElementById('opt-zz-anchor');
-  if (zzInfo && zzInfo.zz_base_low) {
-    zzRuler.style.display = 'flex';
-    zzText.innerText = `🌊 ZigZag波谷低点：${zzInfo.zz_base_low}元 (${zzInfo.zz_base_date} · +${zzInfo.zz_gain_pct}%)`;
-    optZz.innerText = `🌊 ZigZag波谷(${zzInfo.zz_base_low}元·${zzInfo.zz_base_date})`;
+function updateAltDisplay(altInfo) {
+  currentAltInfo = altInfo || null;
+  const altRuler = document.getElementById('alt-ruler');
+  const altText = document.getElementById('alt-ruler-text');
+  const optAlt = document.getElementById('opt-alt-anchor');
+  if (altInfo && altInfo.alt_base_low) {
+    altRuler.style.display = 'flex';
+    altText.innerText = `📊 局部LLV参照低点：${altInfo.alt_base_low}元 (${altInfo.alt_base_date} · +${altInfo.alt_gain_pct}%)`;
+    optAlt.innerText = `📊 局部LLV(${altInfo.alt_base_low}元·${altInfo.alt_base_date})`;
   } else {
-    zzRuler.style.display = 'none';
-    optZz.innerText = '🌊 ZigZag波谷基准';
+    altRuler.style.display = 'none';
+    optAlt.innerText = '📊 局部周期LLV基准';
   }
 }
 
-function quickFollowupWithZigzag() {
+function quickFollowupWithAltLlv() {
   const modeSel = document.getElementById('followup-anchor-mode');
   const input = document.getElementById('followup-input');
   if (modeSel.disabled) return;
-  modeSel.value = 'zigzag';
+  modeSel.value = 'alt_llv';
   if (!input.value.trim()) {
-    const zzLabel = currentZzInfo ? `${currentZzInfo.zz_base_low}元(${currentZzInfo.zz_base_date})` : 'ZigZag波谷';
-    input.value = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（严格区分下方支撑与上方压力），结合牛熊线、决策线、当天与五天前评分及5日/89日均量线评估最新买卖止损价位`;
+    const altLabel = currentAltInfo ? `${currentAltInfo.alt_base_low}元(${currentAltInfo.alt_base_date})` : '局部LLV低点';
+    input.value = `请切换以局部周期LLV低点 ${altLabel} 重算百分比台阶线（严格区分下方支撑与上方压力），结合牛熊线、决策线、当天与五天前评分及5日/89日均量线评估最新买卖止损价位`;
   }
   sendFollowup();
 }
@@ -1386,7 +1461,7 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步前复权快照、计算台阶线、牛熊线、决策线、评分与量能...';
+      pStage.innerText = '📡 阶段 1/3：同步前复权快照、计算TROUGHBARS(45)台阶线、牛熊线、决策线...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
       pSub.innerText = '正在测算台阶线支撑/压力价差、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
@@ -1455,7 +1530,7 @@ function setChatEnabled(enabled) {
   modeSel.disabled = !enabled;
   if (!enabled) modeSel.value = 'default';
   input.placeholder = enabled
-    ? '输入追问（可在左侧切换默认/ZigZag波谷基准，留空点追问可一键切换重算）...'
+    ? '输入追问（可在左侧切换TROUGHBARS 45/局部LLV基准，留空点追问可一键切换重算）...'
     : '先点上方「开始五维研判」或载入档案，即可多轮追问...';
 }
 
@@ -1496,7 +1571,7 @@ function renderHistoryDropdown() {
     }).join('');
 }
 
-function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, zzInfo, messages) {
+function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, altInfo, messages) {
   const records = getRecords();
   const nowStr = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   if (!currentRecordId) {
@@ -1515,7 +1590,7 @@ function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSourc
     latestClose,
     pctBanner: pctBanner || "",
     coreBanner: coreBanner || "",
-    zzInfo: zzInfo || null,
+    altInfo: altInfo || null,
     updatedAt: nowStr,
     messages
   };
@@ -1564,14 +1639,13 @@ function loadSelectedHistory() {
   } else {
     pctRuler.style.display = 'none';
   }
-  const combinedBanner = rec.coreBanner || [rec.volBanner, rec.nxBanner].filter(Boolean).join(' ｜ ');
-  if (combinedBanner) {
+  if (rec.coreBanner) {
     coreRuler.style.display = 'flex';
-    coreRuler.innerText = combinedBanner;
+    coreRuler.innerText = rec.coreBanner;
   } else {
     coreRuler.style.display = 'none';
   }
-  updateZzDisplay(rec.zzInfo);
+  updateAltDisplay(rec.altInfo);
   stream.innerHTML = '';
 
   for (let i = 1; i < chatHistory.length; i++) {
@@ -1601,8 +1675,8 @@ function exportMarkdown() {
   if (rec && rec.coreBanner) {
     md += `> ${rec.coreBanner}\n`;
   }
-  if (rec && rec.zzInfo && rec.zzInfo.zz_base_low) {
-    md += `> 🌊 ZigZag波谷基准低点：${rec.zzInfo.zz_base_low}元 (${rec.zzInfo.zz_base_date} · +${rec.zzInfo.zz_gain_pct}%)\n\n`;
+  if (rec && rec.altInfo && rec.altInfo.alt_base_low) {
+    md += `> 📊 局部周期LLV参照低点：${rec.altInfo.alt_base_low}元 (${rec.altInfo.alt_base_date} · +${rec.altInfo.alt_gain_pct}%)\n\n`;
   }
   for (let i = 1; i < chatHistory.length; i++) {
     const m = chatHistory[i];
@@ -1674,13 +1748,13 @@ function clearCurrentView() {
   chatHistory = [];
   currentSymbol = "";
   currentDisplayTitle = "";
-  currentZzInfo = null;
+  currentAltInfo = null;
   currentRecordId = null;
   document.getElementById('chat-stream').innerHTML = '';
   document.getElementById('status-wrap').style.display = 'none';
   document.getElementById('pct-ruler').style.display = 'none';
   document.getElementById('core-ruler').style.display = 'none';
-  document.getElementById('zz-ruler').style.display = 'none';
+  document.getElementById('alt-ruler').style.display = 'none';
   document.getElementById('history-select').value = '';
   setChatEnabled(false);
 }
@@ -1717,7 +1791,7 @@ async function startAnalysis() {
   statusWrap.style.display = 'none';
   pctRuler.style.display = 'none';
   coreRuler.style.display = 'none';
-  updateZzDisplay(null);
+  updateAltDisplay(null);
   startTimer(false);
 
   try {
@@ -1743,18 +1817,18 @@ async function startAnalysis() {
       coreRuler.style.display = 'flex';
       coreRuler.innerText = data.core_banner;
     }
-    const zzInfo = {
-      zz_base_low: data.zz_base_low,
-      zz_base_date: data.zz_base_date,
-      zz_gain_pct: data.zz_gain_pct
+    const altInfo = {
+      alt_base_low: data.alt_base_low,
+      alt_base_date: data.alt_base_date,
+      alt_gain_pct: data.alt_gain_pct
     };
-    updateZzDisplay(zzInfo);
+    updateAltDisplay(altInfo);
 
     chatHistory = [
       { role: 'user', content: data.init_prompt },
       { role: 'assistant', content: data.analysis }
     ];
-    upsertCurrentRecord(data.symbol, currentDisplayTitle, data.freq, days, anchor, data.data_source, data.latest_date, data.latest_close, data.pct_banner, data.core_banner, zzInfo, chatHistory);
+    upsertCurrentRecord(data.symbol, currentDisplayTitle, data.freq, days, anchor, data.data_source, data.latest_date, data.latest_close, data.pct_banner, data.core_banner, altInfo, chatHistory);
     appendMessage('assistant', data.analysis);
     setChatEnabled(true);
     document.getElementById('followup-input').focus();
@@ -1775,20 +1849,20 @@ async function sendFollowup() {
   const modeSel = document.getElementById('followup-anchor-mode');
   const code = document.getElementById('code').value.trim();
   const anchor = document.getElementById('anchor').value.trim();
-  const useZigzag = modeSel.value === 'zigzag';
+  const useAltLlv = modeSel.value === 'alt_llv';
   let text = input.value.trim();
 
   if (chatHistory.length === 0 || !currentSymbol) return;
   if (!text) {
-    if (useZigzag) {
-      const zzLabel = currentZzInfo ? `${currentZzInfo.zz_base_low}元(${currentZzInfo.zz_base_date})` : 'ZigZag波谷';
-      text = `请切换以 ZigZag 基准低点 ${zzLabel} 重算百分比台阶线（严格区分下方支撑与上方压力），结合牛熊线、决策线、当天与五天前评分及5日/89日均量线评估最新买卖止损价位`;
+    if (useAltLlv) {
+      const altLabel = currentAltInfo ? `${currentAltInfo.alt_base_low}元(${currentAltInfo.alt_base_date})` : '局部LLV低点';
+      text = `请切换以局部周期LLV低点 ${altLabel} 重算百分比台阶线（严格区分下方支撑与上方压力），结合牛熊线、决策线、当天与五天前评分及5日/89日均量线评估最新买卖止损价位`;
     } else {
       return;
     }
   }
 
-  const displayQuestion = useZigzag ? `【使用 ZigZag 波谷基准】${text}` : text;
+  const displayQuestion = useAltLlv ? `【使用局部周期LLV基准】${text}` : text;
 
   input.value = '';
   input.disabled = true;
@@ -1808,7 +1882,7 @@ async function sendFollowup() {
         days: currentDays,
         freq: currentFreq,
         anchor,
-        use_zigzag: useZigzag,
+        use_alt_llv: useAltLlv,
         code,
         messages: chatHistory
       })
@@ -1844,12 +1918,12 @@ async function sendFollowup() {
         existing.latestClose,
         data.pct_banner || existing.pctBanner,
         data.core_banner || existing.coreBanner,
-        existing.zzInfo || currentZzInfo,
+        existing.altInfo || currentAltInfo,
         chatHistory
       );
     }
 
-    const modeTag = useZigzag ? 'ZigZag波谷基准' : '默认基准';
+    const modeTag = useAltLlv ? '局部LLV基准' : 'TROUGHBARS(45)默认基准';
     appendMessage('assistant', data.reply, true, `本轮同步最新前复权K线（${modeTag}）推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
