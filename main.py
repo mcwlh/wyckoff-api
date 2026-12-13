@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股五维量价与百分比台阶研判终端 (V5.3.0)", version="5.3.0")
+app = FastAPI(title="A股五维量价与百分比台阶研判终端 (V5.3.1 前复权版)", version="5.3.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -40,7 +40,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "5.3.0"}
+    return {"status": "ok", "version": "5.3.1"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -145,24 +145,59 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
     return ""
 
 def fetch_from_tushare(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
+    """
+    严格使用前复权价格：拉取 daily 不复权行情后，同步拉取 adj_factor 复权因子，
+    按 前复权价 = 原始价 * (当日复权因子 / 最新复权因子) 转换，与通达信前复权完全对齐。
+    """
     if not TUSHARE_TOKEN:
         raise ValueError("未配置 TUSHARE_TOKEN")
     url = "http://api.tushare.pro"
-    payload = {
+    payload_daily = {
         "api_name": "daily",
         "token": TUSHARE_TOKEN,
         "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
         "fields": "trade_date,open,high,low,close,vol,amount,pct_chg"
     }
-    resp = requests.post(url, json=payload, timeout=6).json()
+    resp = requests.post(url, json=payload_daily, timeout=6).json()
     if resp.get("code") != 0 or not resp.get("data", {}).get("items"):
         raise RuntimeError(f"Tushare 返回异常: {resp.get('msg')}")
-    cols = resp["data"]["fields"]
-    df = pd.DataFrame(resp["data"]["items"], columns=cols)
-    df["vol"] = pd.to_numeric(df["vol"], errors="coerce") * 100.0
-    return df.sort_values("trade_date").reset_index(drop=True)
+    df = pd.DataFrame(resp["data"]["items"], columns=resp["data"]["fields"])
+
+    payload_adj = {
+        "api_name": "adj_factor",
+        "token": TUSHARE_TOKEN,
+        "params": {"ts_code": ts_code, "start_date": start_date, "end_date": end_date},
+        "fields": "trade_date,adj_factor"
+    }
+    resp_adj = requests.post(url, json=payload_adj, timeout=6).json()
+    if resp_adj.get("code") != 0 or not resp_adj.get("data", {}).get("items"):
+        raise RuntimeError("Tushare 复权因子获取失败，回退至 Baostock 前复权源")
+
+    df_adj = pd.DataFrame(resp_adj["data"]["items"], columns=resp_adj["data"]["fields"])
+    df = pd.merge(df, df_adj, on="trade_date", how="inner")
+    if df.empty:
+        raise RuntimeError("Tushare 前复权合并为空")
+
+    df = df.sort_values("trade_date").reset_index(drop=True)
+    for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg", "adj_factor"]:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    latest_factor = float(df["adj_factor"].iloc[-1])
+    if latest_factor <= 0:
+        raise RuntimeError("Tushare 最新复权因子异常")
+
+    ratio = df["adj_factor"] / latest_factor
+    for col in ["open", "high", "low", "close"]:
+        df[col] = (df[col] * ratio).round(2)
+
+    df["pct_chg"] = df["pct_chg"].round(2)
+    df["vol"] = df["vol"] * 100.0
+    return df[["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]]
 
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str = "d") -> pd.DataFrame:
+    """
+    adjustflag="2" 代表 Baostock 严格前复权（与通达信前复权口径一致）。
+    """
     s_fmt = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
     e_fmt = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:]}"
     lg = bs.login()
@@ -207,7 +242,7 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     sub = df.tail(lookback).reset_index(drop=True)
     n = len(sub)
     if n < 10:
-        return "（历史样本较短，暂未提取波段高低点序列）"
+        return "（历史样本较短，暂未提取前复权波段高低点序列）"
 
     highs = sub["high"].values
     lows = sub["low"].values
@@ -262,13 +297,13 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     period_low_date = dates[int(np.argmin(lows))]
 
     lines = [
-        f"【宏观大局视野：近 {n} 根K线波段骨架（自动防止短周期视野盲区）】",
-        f"- 区间最高：{period_high}元 ({period_high_date}) ｜ 区间最低：{period_low}元 ({period_low_date})",
+        f"【宏观大局视野：近 {n} 根K线前复权波段骨架】",
+        f"- 区间最高(前复权)：{period_high}元 ({period_high_date}) ｜ 区间最低(前复权)：{period_low}元 ({period_low_date})",
     ]
     if swings:
         recent_swings = swings[-8:]
         seq_str = " → ".join([f"{t} {d} 价{p}(OBV={o})" for t, d, p, o in recent_swings])
-        lines.append(f"- 道氏/波浪核心拐点序列：{seq_str}")
+        lines.append(f"- 道氏/波浪核心拐点序列(前复权)：{seq_str}")
     return "\n".join(lines)
 
 PCT_LEVEL_SPECS = [
@@ -295,10 +330,8 @@ PCT_LEVEL_SPECS = [
 
 def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input: str = "") -> Dict[str, Any]:
     """
-    严格对齐改进版通达信公式：
-    1. 若 anchor_input 为 8 位日期 (如 20260409)，锁定该日（或之后最近交易日）最低价；
-    2. 若 anchor_input 为具体价格 (如 14.50)，直接锁定该价格为基准低价；
-    3. 否则执行通达信 LLVBARS(L, N) 逻辑，取近 lookback_bars 根K线内的绝对最低价，彻底杜绝未来函数漂移。
+    严格基于前复权价格计算百分比台阶线：
+    对齐通达信 LLVBARS(L, N) 及手动指定起涨日/前复权低价。
     """
     lows = df["low"].values
     highs = df["high"].values
@@ -313,7 +346,6 @@ def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input:
 
     clean_anchor = anchor_input.strip().replace("-", "").replace("/", "")
     if clean_anchor:
-        # 情况 A：8位日期 YYYYMMDD
         if len(clean_anchor) == 8 and clean_anchor.isdigit():
             matched_indices = [i for i, d in enumerate(dates) if d.replace("-", "")[:8] >= clean_anchor]
             if matched_indices:
@@ -321,20 +353,18 @@ def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input:
                 base_low = float(lows[idx])
                 base_date = dates[idx]
                 bars_ago = (n - 1) - idx
-                anchor_mode = f"手动指定日期({clean_anchor})"
-        # 情况 B：直接输入基准低价数值
+                anchor_mode = f"手动指定日期({clean_anchor}·前复权)"
         if base_low is None:
             try:
                 val = float(anchor_input.strip())
                 if val > 0:
                     base_low = round(val, 2)
-                    base_date = "手动设定价格"
+                    base_date = "手动设定前复权价"
                     bars_ago = -1
-                    anchor_mode = f"手动指定低价({base_low}元)"
+                    anchor_mode = f"手动指定前复权低价({base_low}元)"
             except ValueError:
                 pass
 
-    # 默认情况 C：严格等价通达信 LLVBARS(L, N) —— 取选定周期内的绝对最低点
     if base_low is None:
         eff_n = max(lookback_bars, 20)
         start_idx = max(0, n - eff_n)
@@ -343,7 +373,7 @@ def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input:
         base_low = float(lows[trough_idx])
         base_date = dates[trough_idx]
         bars_ago = (n - 1) - trough_idx
-        anchor_mode = f"LLVBARS近{min(n, eff_n)}周期绝对大底"
+        anchor_mode = f"LLVBARS近{min(n, eff_n)}周期前复权大底"
 
     latest_close = float(closes[-1])
     latest_low = float(lows[-1])
@@ -383,12 +413,12 @@ def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input:
 
     ago_str = f"，距今 {bars_ago} 根K线" if bars_ago >= 0 else ""
     summary_lines = [
-        f"【波段低点百分比台阶公式测算 ({anchor_mode})】",
-        f"- 基准波段低点：{base_low}元（{base_date}{ago_str}）",
-        f"- 当前收盘累计涨幅：{cur_gain_pct}%（最新收盘 {latest_close}元）",
+        f"【波段低点百分比台阶公式测算 ({anchor_mode} · 全前复权)】",
+        f"- 基准波段低点(前复权)：{base_low}元（{base_date}{ago_str}）",
+        f"- 当前收盘累计涨幅：{cur_gain_pct}%（最新前复权收盘 {latest_close}元）",
         f"- 紧邻下方支撑台阶：{nearest_support['label']} = {nearest_support['price']}元",
         f"- 紧邻上方压力台阶：{nearest_resistance['label']} = {nearest_resistance['price']}元",
-        f"- 当前区间相关百分比线明细：" + " ｜ ".join([f"{lv['label']}:{lv['price']}元" for lv in relevant_levels]),
+        f"- 当前区间相关百分比线明细(前复权)：" + " ｜ ".join([f"{lv['label']}:{lv['price']}元" for lv in relevant_levels]),
     ]
     if triggers:
         summary_lines.append("- ⚡ 最新K线触发的百分比线信号：\n  * " + "\n  * ".join(triggers))
@@ -396,7 +426,7 @@ def compute_pct_levels(df: pd.DataFrame, lookback_bars: int = 120, anchor_input:
         summary_lines.append(f"- 当前价格位置状态：运行在 {nearest_support['label']}({nearest_support['price']}元) 与 {nearest_resistance['label']}({nearest_resistance['price']}元) 之间的箱体通道内。")
 
     ui_banner = (
-        f"📐 锚定低点 {base_low}元 ({base_date}) ｜ 累计 {cur_gain_pct}% ｜ "
+        f"📐 [前复权] 锚定低点 {base_low}元 ({base_date}) ｜ 累计 {cur_gain_pct}% ｜ "
         f"下方支撑 {nearest_support['price']}元 ({nearest_support['label'].split('(')[0]}) ｜ "
         f"上方压力 {nearest_resistance['price']}元 ({nearest_resistance['label'].split('(')[0]})"
     )
@@ -448,7 +478,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     is_realtime_patched = False
 
     if freq == "d":
-        # 若指定了更早的日期，自动扩大回溯天数以确保覆盖到该起涨日
         extra_days = 0
         norm_date = clean_anchor.replace("-", "").replace("/", "")
         if len(norm_date) == 8 and norm_date.isdigit():
@@ -463,18 +492,18 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         start_dt = end_dt - timedelta(days=lookback_cal_days)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
         if TUSHARE_TOKEN:
-            source = "Tushare Pro"
+            source = "Tushare前复权"
             try:
                 df = fetch_from_tushare(ts_code, s_str, e_str)
             except Exception:
-                source = "Baostock"
+                source = "Baostock前复权"
                 df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
         else:
-            source = "Baostock"
+            source = "Baostock前复权"
             try:
                 df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
             except Exception as e2:
-                raise HTTPException(status_code=502, detail=f"行情获取失败: {str(e2)}")
+                raise HTTPException(status_code=502, detail=f"前复权行情获取失败: {str(e2)}")
 
         if rt_quote and not df.empty:
             last_hist_date = str(df.iloc[-1]["trade_date"]).strip()
@@ -496,11 +525,11 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     else:
         start_dt = end_dt - timedelta(days=60)
         s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
-        source = f"Baostock ({FREQ_LABELS[freq]})"
+        source = f"Baostock前复权({FREQ_LABELS[freq]})"
         try:
             df = fetch_from_baostock(bs_code, s_str, e_str, freq=freq)
         except Exception as e2:
-            raise HTTPException(status_code=502, detail=f"分钟级行情获取失败: {str(e2)}")
+            raise HTTPException(status_code=502, detail=f"分钟级前复权行情获取失败: {str(e2)}")
 
     df["ma20"] = df["close"].rolling(20).mean().round(2)
     df["ma50"] = df["close"].rolling(50).mean().round(2)
@@ -512,7 +541,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     df["obv"] = ((direction * df["vol"]).cumsum() / 10000.0).round(2)
     df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
 
-    # 1. 宏观拐点骨架（日线取用户所选周期与180日的较大值）
     macro_lookback = max(days, 180) if freq == "d" else 150
     macro_block = extract_macro_swings(
         df,
@@ -520,11 +548,9 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         zigzag_pct=8.0 if freq == "d" else 3.0
     )
 
-    # 2. 严格按 LLVBARS(L, N) 或指定基准锚点计算百分比台阶线（短周期自动扩展至至少120日找大底，避免抓到半山腰）
     pct_lookback = max(days, 120) if freq == "d" else max(days, 80)
     pct_info = compute_pct_levels(df, lookback_bars=pct_lookback, anchor_input=clean_anchor)
 
-    # 3. 微观CSV固定提供最近 20～25 根K线（防止token过长截断）
     micro_bars = min(max(days, 20), 25) if freq == "d" else min(days, 30)
     df_recent = df.tail(micro_bars).copy()
     cols_out = ["trade_date", "open", "high", "low", "close", "pct_chg", "vol", "vol_ratio", "obv", "obv_ma10", "ma20", "ma50"]
@@ -574,36 +600,37 @@ def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 2300) -> str:
         raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
 
 ACTION_CARD_SPEC = """
-【大白话交易参考卡】（严格锚定最新K线与百分比台阶线）：
-- **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体百分比台阶价位）
+【大白话交易参考卡】（所有价位严格采用前复权价格，锚定最新K线与百分比台阶线）：
+- **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体前复权百分比台阶价位）
 - **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
-- **买点触发条件**：回踩 **XX.XX元**（对应XX%台阶线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（对应XX%台阶线，量比 > 1.3）确认突破再进
-- **硬止损与目标位**：收盘跌破 **XX.XX元**（下方支撑台阶或0.876止损线）无条件止损；往上第一目标先看 **XX.XX元**（上方压力台阶）"""
+- **买点触发条件**：回踩 **XX.XX元**（前复权，对应XX%台阶线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（前复权，对应XX%台阶线，量比 > 1.3）确认突破再进
+- **硬止损与目标位**：收盘跌破 **XX.XX元**（前复权，下方支撑台阶或0.876止损线）无条件止损；往上第一目标先看 **XX.XX元**（前复权，上方压力台阶）"""
 
 DUAL_OUTPUT_SPEC = f"""
 【严格双段输出格式要求】
+注意：所有历史与最新数据均已严格处理为**前复权价格**，你输出的所有价位必须严格基于前复权数据。
 你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
 
 第一部分（放在 `===PRO_DETAIL===` 之前）：【大白话速览与交易参考卡】
 - 必须说通俗大白话！结合【宏观大局视野】定方向，结合【百分比台阶线】与【近期K线明细】定短线买卖点：收盘站上或回踩任意一条百分比价格线，都必须视为重要信号，与量比、OBV、威科夫共同验证！
 - 包含：
-  1. **一句话核心结论**：当前在哪个百分比台阶附近博弈、结合大周期是真突破还是诱多、散户该怎么应对。
+  1. **一句话核心结论**：当前在哪个前复权百分比台阶附近博弈、结合大周期是真突破还是诱多、散户该怎么应对。
   2. **五维核心要点速览**：用 5 条简短大白话概括：
-     - ① 百分比台阶线信号（基于锚定大底的站上/回踩哪条线，累计涨幅）
+     - ① 百分比台阶线信号（基于前复权大底的站上/回踩哪条线，累计涨幅）
      - ② 威科夫主力动作（吸筹/洗盘/诱多）
      - ③ OBV资金真伪（对比宏观波峰是否同步新高或顶背离）
-     - ④ 道氏高低点趋势（基于宏观拐点序列）
-     - ⑤ 波浪动力位置（基于宏观拐点序列）
+     - ④ 道氏高低点趋势（基于前复权宏观拐点序列）
+     - ⑤ 波浪动力位置（基于前复权宏观拐点序列）
   3. {ACTION_CARD_SPEC}
 
 ===PRO_DETAIL===
 
-第二部分（放在 `===PRO_DETAIL===` 之后）：【专业五维量价与逐日/逐K线深度研判】
-- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、开高低收价格、百分比台阶价位、vol_ratio、OBV数值、MA20/MA50）：
-  1. **百分比台阶线博弈与近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键百分比台阶线的试探、收盘站上或回踩动作，结合量比验证突破/支撑有效性。
+第二部分（放在 `===PRO_DETAIL===` 之后）：【专业五维量价与逐日/逐K线深度研判（全前复权）】
+- 面向专业操盘手，使用严谨的技术分析语言（引用具体日期/时间、前复权开高低收价格、百分比台阶价位、vol_ratio、OBV数值、MA20/MA50）：
+  1. **百分比台阶线博弈与近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线的试探、收盘站上或回踩动作，结合量比验证突破/支撑有效性。
   2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
   3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
-  4. **道氏高低点序列与艾略特波浪推演**：完整梳理宏观拐点序列与浪型划分，给出专业风控推演。"""
+  4. **道氏高低点序列与艾略特波浪推演**：完整梳理前复权宏观拐点序列与浪型划分，给出专业风控推演。"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
@@ -624,25 +651,25 @@ def analyze_stock(req: AnalyzeReq):
     pct_block = data["pct_info"]["prompt_block"]
     macro_block = data["macro_block"]
     unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
-    rt_note = "（含最新实时行情快照拼接）" if data.get("is_realtime_patched") else ""
+    rt_note = "（含最新实时行情快照拼接，全口径前复权）" if data.get("is_realtime_patched") else "（全口径前复权）"
 
     init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**波段低点百分比台阶线战法**的A股实战派分析专家。
-标的：**{data['display_title']}**，双视野融合数据如下{rt_note}：
+标的：**{data['display_title']}**，双视野融合前复权数据如下{rt_note}：
 
 {macro_block}
 
 {pct_block}
 
-【近期微观逐K线明细（最近 {data['bars_count']} {unit_name}，CSV格式）】
+【近期微观逐K线明细（最近 {data['bars_count']} {unit_name}，前复权CSV格式）】
 {data['ohlcv_csv']}
 
-最新一根K线（{lb['trade_date']}）快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），量比 {lb['vol_ratio']}，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合宏观波段背景与微观量价，重点验证收盘站上或回踩百分比价格线的信号真伪，并给出买卖参考'}
+最新一根K线（{lb['trade_date']}）前复权快照：开 {lb['open']}，高 {lb['high']}，低 {lb['low']}，收 {lb['close']}（{lb['pct_chg']}%），量比 {lb['vol_ratio']}，OBV={lb['obv']}（10周期均线={lb['obv_ma10']}），MA20={lb['ma20']}，MA50={lb['ma50']}。
+用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，重点验证收盘站上或回踩百分比价格线的信号真伪，并给出买卖参考'}
 
 {DUAL_OUTPUT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是一位兼顾通俗直白表达与专业量化盘口拆解的A股实战操盘专家，严格遵守 `===PRO_DETAIL===` 双段输出格式，同时结合宏观波段骨架与微观百分比台阶线给出精准判断。"},
+        {"role": "system", "content": "你是一位兼顾通俗直白表达与专业量化盘口拆解的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。"},
         {"role": "user", "content": init_prompt}
     ]
     result_text = call_zhipu(messages, max_tokens=2300)
@@ -683,20 +710,20 @@ def chat_followup(req: ChatReq):
         lb = fresh_data["latest_bar"]
         pct_block = fresh_data["pct_info"]["prompt_block"]
         latest_snippet = (
-            f"\n\n【同步最新{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
+            f"\n\n【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，数据源 {fresh_data['data_source']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，量比 {lb['vol_ratio']}，OBV={lb['obv']}，OBV_MA10={lb['obv_ma10']})】\n"
             f"{fresh_data['ohlcv_csv']}\n"
             f"{pct_block}\n"
-            f"【追问回答铁律】本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话结合最新百分比台阶线信号直接回答用户问题，给出明确买卖价位，并在末尾更新紧凑的{ACTION_CARD_SPEC}"
+            f"【追问回答铁律】所有价格严格以前复权为准！本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！只用通俗直白的大白话结合最新前复权百分比台阶线信号直接回答用户问题，给出明确前复权买卖价位，并在末尾更新紧凑的{ACTION_CARD_SPEC}"
         )
     except Exception:
-        latest_snippet = f"\n\n（注：基于历史上下文最新K线与百分比台阶线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并在末尾更新{ACTION_CARD_SPEC}）"
+        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线与百分比台阶线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并在末尾更新{ACTION_CARD_SPEC}）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答和锚定百分比台阶线的买卖止损价位卡。"}
+        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。回答用户追问时，绝对不要重复输出专业版逐日拆解，只给通俗易懂的直接解答和锚定前复权百分比台阶线的买卖止损价位卡。"}
     ] + patched_messages
 
     reply = call_zhipu(full_messages, max_tokens=1100)
@@ -720,7 +747,7 @@ def index_page():
   .badge { font-size: 0.72rem; background: #1e3a8a; color: #93c5fd; padding: 2px 8px; border-radius: 999px; font-weight: normal; }
   .card { background: #1e293b; padding: 12px 14px; border-radius: 10px; box-shadow: 0 4px 6px rgba(0,0,0,0.3); margin-bottom: 12px; }
   .control-grid { display: grid; grid-template-columns: 140px 1fr 160px 140px; gap: 8px; margin-bottom: 8px; }
-  .sub-inputs { display: grid; grid-template-columns: 230px 1fr; gap: 8px; }
+  .sub-inputs { display: grid; grid-template-columns: 245px 1fr; gap: 8px; }
   input, select, button { min-height: 42px; padding: 8px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; touch-action: manipulation; width: 100%; min-width: 0; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; transition: 0.2s; white-space: nowrap; }
   button:hover { background: #0369a1; }
@@ -777,7 +804,7 @@ def index_page():
 <body>
   <h1>
     <span>📈 A股五维量价与百分比台阶研判终端</span>
-    <span class="badge">LLVBARS大底锚定 · 双视野融合 · 实时拼接</span>
+    <span class="badge">全前复权 · LLVBARS大底 · 实时拼接</span>
   </h1>
   <div class="card">
     <div class="control-grid">
@@ -803,8 +830,8 @@ def index_page():
       <button id="btn" onclick="startAnalysis()">开始五维研判</button>
     </div>
     <div class="sub-inputs">
-      <input id="anchor" type="text" placeholder="可选起涨基准: 日期20260409 或 价格">
-      <input id="question" type="text" placeholder="可选关注点（如：成本1480被套怎么办？或刚站上16%台阶能追吗？）">
+      <input id="anchor" type="text" placeholder="可选起涨基准: 日期20260409 或 前复权价">
+      <input id="question" type="text" placeholder="可选关注点（所有价格均以前复权为准，如：前复权成本1480被套怎么办？）">
     </div>
     
     <div class="history-bar">
@@ -818,13 +845,13 @@ def index_page():
 
     <div id="guide-drawer" class="guide-drawer">
       <div style="color:#38bdf8; font-weight:bold; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:4px;">
-        <span>💡 五维量价与百分比台阶线大白话用法速查</span>
+        <span>💡 五维量价与百分比台阶线大白话用法速查（全口径前复权）</span>
         <span style="font-size:0.78rem; color:#94a3b8; font-weight:normal;">口诀：收盘站上或回踩台阶线，必须看量能配合</span>
       </div>
       <div class="guide-grid">
         <div class="guide-item">
           <strong>1. 百分比台阶线（抓关键阻力支撑）</strong>
-          <span>严格对齐 <b>LLVBARS</b> 周期大底（也可手动填起涨日如 20260409 锁定），算出 <b>03%/16%/25%/34%/50%/67%/87%/128%...</b> 等台阶与 <b>0.876</b> 止损线。<b>放量收盘站上台阶线</b>为突破买点；<b>缩量回踩台阶线不破</b>为低吸买点。</span>
+          <span>严格以前复权 <b>LLVBARS</b> 周期大底为基准（也可手动填起涨日如 20260409 锁定），算出 <b>03%/16%/25%/34%/50%/67%/87%/128%...</b> 等台阶与 <b>0.876</b> 止损线。<b>放量收盘站上台阶线</b>为突破买点；<b>缩量回踩台阶线不破</b>为低吸买点。</span>
         </div>
         <div class="guide-item">
           <strong>2. 威科夫量价（抓主力意图）</strong>
@@ -852,13 +879,13 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在获取实时行情、半年波段骨架与百分比台阶线...</span>
+      <span id="progress-stage">⏳ 正在获取前复权实时行情、半年波段骨架与百分比台阶线...</span>
       <span id="progress-timer">已耗时 0.0s / 预计 ~12s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div id="progress-sub" class="progress-sub">正在锚定周期绝对大底、计算17级百分比价格线、5日量比与OBV能量潮...</div>
+    <div class="progress-sub" id="progress-sub">正在严格按前复权锚定周期大底、计算17级百分比价格线、5日量比与OBV...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -923,15 +950,15 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 3.0) {
-      pStage.innerText = '📡 阶段 1/3：同步实时快照、锚定大底与百分比台阶...';
+      pStage.innerText = '📡 阶段 1/3：同步前复权快照、锚定大底与百分比台阶...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
-      pSub.innerText = '正在测算 03%/16%/25%/34%/50% 等百分比线与 5日量比、OBV...';
+      pSub.innerText = '正在严格按前复权测算 03%/16%/25%/34%/50% 等百分比线与 5日量比、OBV...';
     } else if (numSec <= 14.0) {
       pStage.innerText = '🧠 阶段 2/3：生成【大白话交易卡】与【专业五维逐日拆解】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
       pFill.style.width = Math.min(84, 25 + (numSec - 3) * 5.5) + '%';
-      pSub.innerText = '正在交叉验证宏观波段结构与微观百分比台阶站上/回踩信号...';
+      pSub.innerText = '正在交叉验证前复权宏观波段结构与微观百分比台阶信号...';
     } else {
       const remain = Math.max(0, (50 - numSec)).toFixed(0);
       pStage.innerText = '⚡ 阶段 3/3：云端实例唤醒中...';
@@ -989,7 +1016,7 @@ function setChatEnabled(enabled) {
   input.disabled = !enabled;
   sendBtn.disabled = !enabled;
   input.placeholder = enabled
-    ? '输入追问（自动同步最新实时价与百分比台阶线）...'
+    ? '输入追问（全前复权口径，自动同步最新实时价与台阶线）...'
     : '先点上方「开始五维研判」或载入档案，即可多轮追问...';
 }
 
@@ -1088,7 +1115,7 @@ function loadSelectedHistory() {
   const stream = document.getElementById('chat-stream');
 
   statusWrap.style.display = 'block';
-  metaText.innerText = `档案：${currentDisplayTitle} ｜ 基准：${rec.latestDate} (收 ${rec.latestClose})`;
+  metaText.innerText = `档案：${currentDisplayTitle} ｜ 基准：${rec.latestDate} (前复权收 ${rec.latestClose})`;
   if (rec.pctBanner) {
     pctRuler.style.display = 'block';
     pctRuler.innerText = rec.pctBanner;
@@ -1116,14 +1143,14 @@ function exportMarkdown() {
   const records = getRecords();
   const rec = records.find(r => r.id === currentRecordId);
   const cleanTitle = (rec ? (rec.displayTitle || rec.symbol) : currentDisplayTitle).replace(/\s+/g, '_');
-  const title = rec ? `${cleanTitle}_五维复盘_${rec.latestDate.replace(/[: ]/g, '-')}` : `${cleanTitle}_五维复盘`;
+  const title = rec ? `${cleanTitle}_前复权五维复盘_${rec.latestDate.replace(/[: ]/g, '-')}` : `${cleanTitle}_前复权五维复盘`;
   let md = `# ${title}\n\n`;
   if (rec && rec.pctBanner) {
     md += `> ${rec.pctBanner}\n\n`;
   }
   for (let i = 1; i < chatHistory.length; i++) {
     const m = chatHistory[i];
-    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 📊 专业五维与逐日深度拆解\n');
+    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 📊 专业五维与逐日深度拆解（全前复权）\n');
     md += m.role === 'user' ? `## 🧑‍💻 追问\n${cleanText}\n\n---\n\n` : `## 🤖 研判结论\n${cleanText}\n\n---\n\n`;
   }
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
@@ -1151,13 +1178,13 @@ function appendMessage(role, rawText, autoScroll = true, footerNote = "") {
       ? `<button class="pro-toggle-btn" onclick="toggleProPanel('${panelId}', this)">📊 点开查看专业五维+逐日分析</button>`
       : '';
     const proPanelHtml = proPart
-      ? `<div id="${panelId}" class="pro-panel"><div class="pro-panel-title">🔬 专业五维量化与逐日/逐K线深度拆解</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
+      ? `<div id="${panelId}" class="pro-panel"><div class="pro-panel-title">🔬 专业五维量化与逐日/逐K线深度拆解（全前复权）</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
       : '';
     const noteHtml = footerNote ? `<div style="font-size:0.76rem;color:#64748b;margin-top:6px;">${footerNote}</div>` : '';
 
     div.innerHTML = `
       <div class="msg-header">
-        <span class="msg-role">🤖 大白话实战研判 · ${currentDisplayTitle || currentSymbol}</span>
+        <span class="msg-role">🤖 大白话实战研判 · ${currentDisplayTitle || currentSymbol}（前复权）</span>
         ${toggleBtnHtml}
       </div>
       <div class="msg-body">${renderCompactMarkdown(simplePart)}</div>
@@ -1290,7 +1317,7 @@ async function sendFollowup() {
       upsertCurrentRecord(existing.symbol, existing.displayTitle || currentDisplayTitle, existing.freq, existing.days, anchor, existing.dataSource, existing.latestDate, existing.latestClose, existing.pctBanner, chatHistory);
     }
 
-    appendMessage('assistant', data.reply, true, `本轮同步最新实时K线与百分比台阶推演耗时 ${data.elapsed_sec}s`);
+    appendMessage('assistant', data.reply, true, `本轮同步最新前复权K线与百分比台阶推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
     chatHistory.pop();
