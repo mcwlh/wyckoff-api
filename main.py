@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.2.3")
+app = FastAPI(title="A股研判终端", version="6.2.4")
 
 app.add_middleware(
     CORSMiddleware,
@@ -26,7 +26,7 @@ ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 # 读取端前复权锁定表：key 为 (ts_code, "YYYYMMDD")，value 为要锁定的列字典
-# 示例：("600467.SH", "20240205"): {"low": 1.34}
+# 示例：("600467.SH", "日期"): {"low": 1.34}
 TDX_PRICE_LOCK: Dict[tuple, Dict[str, float]] = {}
 
 MARKET_CACHE: Dict[tuple, tuple] = {}
@@ -46,7 +46,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.2.3"}
+    return {"status": "ok", "version": "6.2.4"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -166,10 +166,6 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
     return ""
 
 def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
-    """
-    与通达信客户端 100% 同源的前复权日线接口（fqt=1，精确除权除息乘法前复权）
-    读取端保留 4 位小数做内部计算，减少低价股四舍五入进位偏差
-    """
     code_num, suffix = ts_code.split(".")
     secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
     url = "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -364,9 +360,6 @@ def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, An
     return pivots
 
 def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
-    """
-    100% 严格复现通达信底层 ZIG(L, 45) + TROUGHBARS(L, 45, 1) 算法
-    """
     lows = df["low"].astype(np.float32).values
     dates = df["trade_date"].astype(str).values
     n = len(df)
@@ -932,7 +925,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v623")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v624")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -950,7 +943,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     is_realtime_patched = False
 
     if freq == "d":
-        s_str, e_str = "19900101", end_dt.strftime("%Y%m%d")
+        s_str, e_str = "20200101", end_dt.strftime("%Y%m%d")
         df = None
         source = ""
 
@@ -1000,7 +993,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         except Exception as e2:
             raise HTTPException(status_code=502, detail=f"分钟级前复权行情获取失败: {str(e2)}")
 
-    # 读取端统一执行通达信复权校准/锁定（下游所有指标与台阶线自动联动）
     df = lock_tdx_prices(df, ts_code)
 
     df = compute_ma_trend_score(df)
@@ -1801,7 +1793,7 @@ function startTimer(isFollowup = false) {
       pStage.innerText = '📡 阶段 1/3：同步全量前复权快照、计算通达信TROUGHBARS(45)台阶线、牛熊线、决策线...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~12s`;
       pFill.style.width = Math.min(25, 8 + numSec * 6) + '%';
-      pSub.innerText = '正在测算台阶线支撑/压力价差、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
+      pSub.innerText = '正在测算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
     } else if (numSec <= 14.0) {
       pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【大白话交易卡】...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~14s`;
