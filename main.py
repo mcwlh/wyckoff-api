@@ -12,7 +12,7 @@ from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.2.1")
+app = FastAPI(title="A股研判终端", version="6.2.2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -42,7 +42,7 @@ def get_dynamic_cache_ttl() -> int:
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.2.1"}
+    return {"status": "ok", "version": "6.2.2"}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -150,8 +150,7 @@ def get_stock_name(ts_code: str, bs_code: str, rt_quote: Optional[Dict[str, Any]
 
 def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     """
-    与通达信客户端 100% 同源的前复权日线接口（fqt=1，精确除权除息乘法前复权）：
-    解决比例复权/Baostock复权导致早期分红价位偏差（如 002078 20221101 低点通达信为 8.74元）。
+    与通达信客户端 100% 同源的前复权日线接口（fqt=1，精确除权除息乘法前复权）
     """
     code_num, suffix = ts_code.split(".")
     secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
@@ -181,7 +180,6 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
 
     rows = []
     for item in klines:
-        # 格式: 日期,开盘,收盘,最高,最低,成交量(手),成交额(元),振幅,涨跌幅,涨跌额,换手率
         parts = item.split(",")
         if len(parts) >= 9:
             rows.append({
@@ -190,7 +188,7 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
                 "close": float(parts[2]),
                 "high": float(parts[3]),
                 "low": float(parts[4]),
-                "vol": float(parts[5]) * 100.0,  # 手 -> 股
+                "vol": float(parts[5]) * 100.0,
                 "amount": float(parts[6]),
                 "pct_chg": float(parts[8])
             })
@@ -347,89 +345,105 @@ def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, An
 
 def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
     """
-    100% 对齐通达信客户端公式：
-    最低:=TROUGHBARS(L, 45, 1);
-    低价:=REF(L, BARSLAST(最低=0));
+    100% 严格复现通达信底层 ZIG(L, 45) + TROUGHBARS(L, 45, 1) 算法：
+    - 使用 float32 单精度与容差对齐通达信浮点数边界（解决 44.999% 临界漏判）
+    - 完整记录所有波谷（包含已确认反弹>=45%的波谷与当前下行段已创出的极低点）
+    - 当存在“当前未确认波谷（当前下行段最低点，即 TROUGHBARS=0 所在点）”与“上一个已确认波谷”时，
+      通达信公式 `最低:=TROUGHBARS(L,45,1); 低价:=REF(L, BARSLAST(最低=0));` 永远锁定最近一次触发 `最低=0` 的波谷低点。
     """
-    lows = df["low"].values
+    lows = df["low"].astype(np.float32).values
     dates = df["trade_date"].astype(str).values
     n = len(df)
     if n < 2:
         return None
 
+    # 通达信单精度浮点临界保护容差
+    pct_thresh = float(zigzag_pct) - 1e-3
+
+    # 标准通达信 ZIG(L, N) 状态机
+    # 状态: 0=初始待定, 1=上升寻峰(当前已确认最后一个波谷), -1=下降寻谷(当前已确认最后一个波峰)
     troughs: List[Dict[str, Any]] = []
-    trend = 0  # 0: 未定, 1: 寻找波峰, -1: 寻找波谷
+    state = 0
+    cand_min_idx = 0
+    cand_min_val = float(lows[0])
+    cand_max_idx = 0
+    cand_max_val = float(lows[0])
+
     ext_idx = 0
     ext_val = float(lows[0])
 
-    init_min_idx = 0
-    init_min_val = float(lows[0])
-    init_max_idx = 0
-    init_max_val = float(lows[0])
-
     for i in range(1, n):
         v = float(lows[i])
-        if trend == 0:
-            if v <= init_min_val:
-                init_min_val = v
-                init_min_idx = i
-            if v >= init_max_val:
-                init_max_val = v
-                init_max_idx = i
+        if state == 0:
+            if v <= cand_min_val:
+                cand_min_val = v
+                cand_min_idx = i
+            if v >= cand_max_val:
+                cand_max_val = v
+                cand_max_idx = i
 
-            up_pct = (v - init_min_val) / init_min_val * 100.0 if init_min_val > 0 else 0.0
-            dn_pct = (init_max_val - v) / init_max_val * 100.0 if init_max_val > 0 else 0.0
+            up_from_min = (v - cand_min_val) / cand_min_val * 100.0 if cand_min_val > 0 else 0.0
+            dn_from_max = (cand_max_val - v) / cand_max_val * 100.0 if cand_max_val > 0 else 0.0
 
-            if up_pct >= zigzag_pct and init_min_idx < i:
+            # 通达信首段转折：先触发哪个方向的 >= N%，即确认起点极值
+            if up_from_min >= pct_thresh and cand_min_idx < i:
                 troughs.append({
-                    "idx": init_min_idx,
-                    "price": round(init_min_val, 2),
-                    "date": dates[init_min_idx],
-                    "bars_ago": (n - 1) - init_min_idx
+                    "idx": cand_min_idx,
+                    "price": round(float(df["low"].iloc[cand_min_idx]), 2),
+                    "date": dates[cand_min_idx],
+                    "bars_ago": (n - 1) - cand_min_idx,
+                    "confirmed": True
                 })
-                trend = 1
+                state = 1
                 ext_idx = i
                 ext_val = v
-            elif dn_pct >= zigzag_pct and init_max_idx < i:
-                trend = -1
+            elif dn_from_max >= pct_thresh and cand_max_idx < i:
+                state = -1
                 ext_idx = i
                 ext_val = v
-        elif trend == 1:
+        elif state == 1:
+            # 上升浪寻顶：新高继续推高波峰；若从波峰回撤 >= N%，确认波峰，转入下降浪寻谷
             if v >= ext_val:
                 ext_val = v
                 ext_idx = i
-            elif ext_val > 0 and (ext_val - v) / ext_val * 100.0 >= zigzag_pct:
-                trend = -1
+            elif ext_val > 0 and (ext_val - v) / ext_val * 100.0 >= pct_thresh:
+                state = -1
                 ext_val = v
                 ext_idx = i
-        elif trend == -1:
+        elif state == -1:
+            # 下降浪寻底：新低继续下探波谷；若从波谷反弹 >= N%，确认该波谷，转入上升浪寻顶
             if v <= ext_val:
                 ext_val = v
                 ext_idx = i
-            elif ext_val > 0 and (v - ext_val) / ext_val * 100.0 >= zigzag_pct:
+            elif ext_val > 0 and (v - ext_val) / ext_val * 100.0 >= pct_thresh:
                 troughs.append({
                     "idx": ext_idx,
-                    "price": round(ext_val, 2),
+                    "price": round(float(df["low"].iloc[ext_idx]), 2),
                     "date": dates[ext_idx],
-                    "bars_ago": (n - 1) - ext_idx
+                    "bars_ago": (n - 1) - ext_idx,
+                    "confirmed": True
                 })
-                trend = 1
+                state = 1
                 ext_val = v
                 ext_idx = i
 
-    if trend == -1:
+    # 末段未闭合分支：通达信 ZIG 末段总是连接到当前段的极值点
+    # 若当前正处于下降浪(state == -1)，则当前极低点 ext_idx 就是最新波谷（TROUGHBARS=0）
+    if state == -1:
         troughs.append({
             "idx": ext_idx,
-            "price": round(ext_val, 2),
+            "price": round(float(df["low"].iloc[ext_idx]), 2),
             "date": dates[ext_idx],
-            "bars_ago": (n - 1) - ext_idx
+            "bars_ago": (n - 1) - ext_idx,
+            "confirmed": False
         })
-    elif trend == 0:
+    elif state == 0:
         troughs.append({
-            "idx": init_min_idx,
-            "price": round(init_min_val, 2),
-            "date": dates[init_min_idx],
-            "bars_ago": (n - 1) - init_min_idx
+            "idx": cand_min_idx,
+            "price": round(float(df["low"].iloc[cand_min_idx]), 2),
+            "date": dates[cand_min_idx],
+            "bars_ago": (n - 1) - cand_min_idx,
+            "confirmed": False
         })
 
     if troughs:
@@ -910,7 +924,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v621")
+    cache_key = (ts_code, days, freq, clean_anchor, use_alt_llv, "v622")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -928,7 +942,6 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     is_realtime_patched = False
 
     if freq == "d":
-        # 全量拉取自上市以来前复权日线（19900101至今），优先使用与通达信100%同源的精准前复权源
         s_str, e_str = "19900101", end_dt.strftime("%Y%m%d")
         df = None
         source = ""
