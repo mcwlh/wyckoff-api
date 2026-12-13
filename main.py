@@ -1,4 +1,5 @@
 import os
+import json
 import time
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -8,13 +9,13 @@ import pandas as pd
 import numpy as np
 import baostock as bs
 from datetime import datetime, timedelta, timezone
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Generator
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="6.5.0")
+app = FastAPI(title="A股研判终端", version="7.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -25,6 +26,10 @@ app.add_middleware(
 
 TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
+# 支持无缝切换极速模型或高吞吐网关（默认兼容智谱，推荐环境变量配置 glm-4-flashx / deepseek-chat 等）
+LLM_API_KEY = os.getenv("LLM_API_KEY", "") or ZHIPU_API_KEY
+LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
+LLM_MODEL = os.getenv("LLM_MODEL", "glm-4-flash")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 # 全局 HTTP 连接池复用（减少重复 TCP/TLS 握手耗时）
@@ -36,7 +41,12 @@ HTTP_SESSION.mount("https://", _adapter)
 # 读取端前复权锁定表：key 为 (ts_code, "YYYYMMDD")，value 为要锁定的列字典
 TDX_PRICE_LOCK: Dict[tuple, Dict[str, float]] = {}
 
-# 双层缓存：BASE_DF_CACHE 缓存原始行情+基础指标(按 ts_code, freq)，MARKET_CACHE 缓存完整视图结果
+# 分层缓存：
+# 1. HIST_DAY_CACHE: 全天历史日线缓存 key=(ts_code, today_str)，避免盘中反复拉取1200+根历史K线
+# 2. RT_QUOTE_CACHE: 实时快照短缓存(3秒)，防止并发/预热重复请求
+# 3. BASE_DF_CACHE / MARKET_CACHE: 指标与视图结果缓存
+HIST_DAY_CACHE: Dict[tuple, tuple] = {}
+RT_QUOTE_CACHE: Dict[str, tuple] = {}
 BASE_DF_CACHE: Dict[tuple, tuple] = {}
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
@@ -51,12 +61,12 @@ def get_beijing_now() -> datetime:
 def get_dynamic_cache_ttl() -> int:
     now = get_beijing_now()
     if now.weekday() < 5 and (915 <= now.hour * 100 + now.minute <= 1505):
-        return 30
-    return 180
+        return 10
+    return 300
 
 @app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
-    return {"status": "ok", "version": "6.5.0"}
+    return {"status": "ok", "version": "7.0.0", "model": LLM_MODEL}
 
 def normalize_code(symbol: str):
     code = symbol.strip().upper().split(".")[0]
@@ -82,8 +92,15 @@ def lock_tdx_prices(df: pd.DataFrame, ts_code: str) -> pd.DataFrame:
     return df
 
 def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
+    now_ts = time.time()
+    if ts_code in RT_QUOTE_CACHE:
+        c_ts, c_q = RT_QUOTE_CACHE[ts_code]
+        if now_ts - c_ts < 3.0:
+            return c_q
+
+    result = None
     try:
-        resp = HTTP_SESSION.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=2.5)
+        resp = HTTP_SESSION.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=2.0)
         resp.encoding = "gbk"
         parts = resp.text.split("~")
         if len(parts) > 37 and parts[1].strip():
@@ -100,7 +117,7 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
             trade_date = raw_time[:8] if len(raw_time) >= 8 else get_beijing_now().strftime("%Y%m%d")
             pct_chg = round((close_p - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
             if close_p > 0 and open_p > 0 and vol_hand > 0:
-                return {
+                result = {
                     "name": name,
                     "trade_date": trade_date,
                     "open": round(open_p, 4),
@@ -115,42 +132,45 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
     except Exception:
         pass
 
-    try:
-        headers = {"Referer": "https://finance.sina.com.cn"}
-        resp = HTTP_SESSION.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=2.5)
-        resp.encoding = "gbk"
-        if '="' in resp.text:
-            body = resp.text.split('="')[1].split('"')[0]
-            parts = body.split(",")
-            if len(parts) > 30 and parts[0].strip():
-                name = parts[0].strip()
-                NAME_CACHE[ts_code] = name
-                open_p = float(parts[1])
-                prev_close = float(parts[2])
-                close_p = float(parts[3])
-                high_p = float(parts[4])
-                low_p = float(parts[5])
-                vol_shares = float(parts[8])
-                amount_yuan = float(parts[9])
-                trade_date = parts[30].strip().replace("-", "")
-                pct_chg = round((close_p - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
-                if close_p > 0 and open_p > 0 and vol_shares > 0:
-                    return {
-                        "name": name,
-                        "trade_date": trade_date,
-                        "open": round(open_p, 4),
-                        "high": round(high_p, 4),
-                        "low": round(low_p, 4),
-                        "close": round(close_p, 4),
-                        "vol": vol_shares,
-                        "amount": amount_yuan,
-                        "pct_chg": pct_chg,
-                        "rt_source": "新浪实时"
-                    }
-    except Exception:
-        pass
+    if result is None:
+        try:
+            headers = {"Referer": "https://finance.sina.com.cn"}
+            resp = HTTP_SESSION.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=2.0)
+            resp.encoding = "gbk"
+            if '="' in resp.text:
+                body = resp.text.split('="')[1].split('"')[0]
+                parts = body.split(",")
+                if len(parts) > 30 and parts[0].strip():
+                    name = parts[0].strip()
+                    NAME_CACHE[ts_code] = name
+                    open_p = float(parts[1])
+                    prev_close = float(parts[2])
+                    close_p = float(parts[3])
+                    high_p = float(parts[4])
+                    low_p = float(parts[5])
+                    vol_shares = float(parts[8])
+                    amount_yuan = float(parts[9])
+                    trade_date = parts[30].strip().replace("-", "")
+                    pct_chg = round((close_p - prev_close) / prev_close * 100, 2) if prev_close > 0 else 0.0
+                    if close_p > 0 and open_p > 0 and vol_shares > 0:
+                        result = {
+                            "name": name,
+                            "trade_date": trade_date,
+                            "open": round(open_p, 4),
+                            "high": round(high_p, 4),
+                            "low": round(low_p, 4),
+                            "close": round(close_p, 4),
+                            "vol": vol_shares,
+                            "amount": amount_yuan,
+                            "pct_chg": pct_chg,
+                            "rt_source": "新浪实时"
+                        }
+        except Exception:
+            pass
 
-    return None
+    if result is not None:
+        RT_QUOTE_CACHE[ts_code] = (now_ts, result)
+    return result
 
 def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd.DataFrame:
     code_num, suffix = ts_code.split(".")
@@ -442,7 +462,7 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     sub = df.tail(lookback).reset_index(drop=True)
     n = len(sub)
     if n < 10:
-        return "（历史样本较短，暂未提取前复权波段高低点序列）"
+        return "（历史样本较短）"
 
     highs = sub["high"].values
     lows = sub["low"].values
@@ -454,16 +474,15 @@ def extract_macro_swings(df: pd.DataFrame, lookback: int = 180, zigzag_pct: floa
     period_low = round(float(np.min(lows)), 2)
     period_low_date = dates[int(np.argmin(lows))]
 
-    label_map = {"L": "波谷(L)", "H": "波峰(H)", "L_CUR": "当前探底(L)", "H_CUR": "当前冲高(H)"}
+    label_map = {"L": "波谷", "H": "波峰", "L_CUR": "当前探底", "H_CUR": "当前冲高"}
     lines = [
-        f"【宏观大局视野：近 {n} 根K线前复权波段骨架】",
-        f"- 区间最高(前复权)：{period_high}元 ({period_high_date}) ｜ 区间最低(前复权)：{period_low}元 ({period_low_date})",
+        f"近{n}K区间最高:{period_high}元({period_high_date}) ｜ 最低:{period_low}元({period_low_date})",
     ]
     if pivots:
-        recent_swings = pivots[-8:]
-        seq_str = " → ".join([f"{label_map.get(p['type'], p['type'])} {p['date']} 价{round(float(p['price']), 2)}(OBV={p['obv']})" for p in recent_swings])
-        lines.append(f"- 道氏/波浪核心拐点序列(前复权)：{seq_str}")
-    return "\n".join(lines)
+        recent_swings = pivots[-6:]
+        seq_str = " → ".join([f"{label_map.get(p['type'], p['type'])}{p['date']}@{round(float(p['price']), 2)}(OBV:{p['obv']})" for p in recent_swings])
+        lines.append(f"宏观拐点序列:{seq_str}")
+    return "；".join(lines)
 
 PCT_LEVEL_SPECS = [
     (1.000, "0%(波谷低点基准)"),
@@ -492,7 +511,7 @@ def fmt_diff_pct(latest_close: float, target_price: float) -> str:
         return "0.00%"
     diff = (latest_close - target_price) / target_price * 100.0
     sign = "+" if diff > 0 else ""
-    relation = "当前价高于该支撑" if diff >= 0 else "距该压力还差"
+    relation = "高于支撑" if diff >= 0 else "距压力差"
     return f"{relation}{sign}{diff:.2f}%"
 
 def build_levels_for_base(base_low: float, latest_close: float, latest_low: float, latest_high: float, prev_close: float) -> Dict[str, Any]:
@@ -524,13 +543,13 @@ def build_levels_for_base(base_low: float, latest_close: float, latest_low: floa
         p = lv["price"]
         lbl = lv["label"]
         if prev_close < p <= latest_close:
-            triggers.append(f"【刚收盘站上】昨收({prev_close})在 {lbl}({p}元) 下方，最新收盘({latest_close})已站上该线（{lv['diff_desc']}）！")
+            triggers.append(f"刚收盘站上 {lbl}({p}元，{lv['diff_desc']})")
         elif latest_low <= p * 1.012 and latest_close >= p and prev_close >= p * 0.99:
-            triggers.append(f"【回踩确认支撑】盘中最低({latest_low})回踩 {lbl}({p}元) 附近，收盘({latest_close})守住该线（{lv['diff_desc']}）！")
+            triggers.append(f"回踩守住 {lbl}({p}元，{lv['diff_desc']})")
         elif latest_high > p and latest_close < p:
-            triggers.append(f"【冲高回落受阻】盘中最高({latest_high})曾触及/突破 {lbl}({p}元)，但收盘({latest_close})跌回下方（{lv['diff_desc']}）！")
+            triggers.append(f"冲高受阻 {lbl}({p}元，{lv['diff_desc']})")
         elif prev_close >= p > latest_close:
-            triggers.append(f"【收盘跌破防线】昨收({prev_close})在 {lbl}({p}元) 上方，最新收盘({latest_close})已跌破该线（{lv['diff_desc']}）！")
+            triggers.append(f"收盘跌破 {lbl}({p}元，{lv['diff_desc']})")
 
     support_nearby = below_levels[-3:] if below_levels else []
     resistance_nearby = above_levels[:3] if above_levels else []
@@ -620,34 +639,14 @@ def compute_pct_levels(
     triggers = main_calc["triggers"]
     relevant_levels = main_calc["relevant_levels"]
 
-    ago_str = f"，距今 {bars_ago} 根K线" if bars_ago >= 0 else ""
-
-    sup_lines_str = "\n  * ".join([
-        f"[下方支撑] {lv['label']} = **{lv['price']}元**（{lv['diff_desc']}）"
-        for lv in reversed(support_nearby)
-    ]) if support_nearby else "  * 当前处于基准低点附近，暂无更低台阶"
-
-    res_lines_str = "\n  * ".join([
-        f"[上方压力] {lv['label']} = **{lv['price']}元**（{lv['diff_desc']}）"
-        for lv in resistance_nearby
-    ]) if resistance_nearby else "  * 已突破所有预设台阶"
-
-    summary_lines = [
-        f"【波段低点百分比台阶公式测算 (当前启用标尺：{anchor_mode} · 全前复权)】",
-        f"- 基准波谷低价(前复权)：{base_low}元（{base_date}{ago_str}） ｜ 最新前复权收盘价：**{latest_close}元**（幅度 +{cur_gain_pct}%）",
-        f"- 公式内置中间层参数：中间层基准 = `{mid_step}元`（低价 - 低价×0.876） ｜ 公式翻倍线(低价+中间层×9) = **{double_target}元**",
-        f"- 【唯一紧邻下方支撑（必须 <= {latest_close}元）】：{nearest_support['label']} = **{nearest_support['price']}元**（{nearest_support['diff_desc']}）",
-        f"- 【唯一紧邻上方压力（必须 > {latest_close}元）】：{nearest_resistance['label']} = **{nearest_resistance['price']}元**（{nearest_resistance['diff_desc']}）",
-        f"- 当前价下方支撑台阶列表（严禁把上方高价台阶写成支撑）：\n  * {sup_lines_str}",
-        f"- 当前价上方压力台阶列表（严禁把上方压力写成支撑）：\n  * {res_lines_str}"
-    ]
-    if triggers:
-        summary_lines.append("- ⚡ 最新K线触发的百分比线信号：\n  * " + "\n  * ".join(triggers))
-    else:
-        summary_lines.append(
-            f"- 当前价格位置状态：运行在下方支撑 {nearest_support['label']}({nearest_support['price']}元) 与 "
-            f"上方压力 {nearest_resistance['label']}({nearest_resistance['price']}元) 之间的通道内。"
-        )
+    # 精简给大模型的锚点摘要（仅数行，消除冗余上下文Token）
+    trigger_txt = "；".join(triggers) if triggers else f"运行在{nearest_support['price']}元支撑与{nearest_resistance['price']}元压力之间"
+    prompt_block = (
+        f"基准波谷低价:{base_low}元({base_date}，涨幅+{cur_gain_pct}%，翻倍线{double_target}元) ｜ "
+        f"紧邻下方支撑:{nearest_support['label']}={nearest_support['price']}元({nearest_support['diff_desc']}) ｜ "
+        f"紧邻上方压力:{nearest_resistance['label']}={nearest_resistance['price']}元({nearest_resistance['diff_desc']}) ｜ "
+        f"台阶状态:{trigger_txt}"
+    )
 
     ui_banner = (
         f"📐 [通达信TROUGHBARS(45)·前复权] 低价 {base_low}元 ({base_date} · +{cur_gain_pct}% · 翻倍线{double_target}元) ｜ "
@@ -658,16 +657,19 @@ def compute_pct_levels(
     return {
         "base_low": base_low,
         "base_date": base_date,
+        "bars_ago": bars_ago,
         "anchor_mode": anchor_mode,
         "cur_gain_pct": cur_gain_pct,
         "mid_step": mid_step,
         "double_target": double_target,
         "nearest_support": nearest_support,
         "nearest_resistance": nearest_resistance,
+        "support_nearby": support_nearby,
+        "resistance_nearby": resistance_nearby,
         "triggers": triggers,
         "relevant_levels": relevant_levels,
         "ui_banner": ui_banner,
-        "prompt_block": "\n".join(summary_lines)
+        "prompt_block": prompt_block
     }
 
 def compute_ma_trend_score(df: pd.DataFrame) -> pd.DataFrame:
@@ -722,13 +724,13 @@ def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
     sign = "+" if diff_pct > 0 else ""
 
     if prev_close < juece_price <= cur_close:
-        signal_str = f"⚡【刚收盘突破决策线】最新收盘({cur_close})站上顶格量收盘价({juece_price}元)！"
+        signal_str = f"⚡刚收盘突破({juece_price}元)"
     elif prev_close >= juece_price > cur_close:
-        signal_str = f"⚠️【收盘跌破决策线】最新收盘({cur_close})跌回顶格量收盘价({juece_price}元)下方！"
+        signal_str = f"⚠️收盘跌破({juece_price}元)"
     elif is_above:
-        signal_str = f"✅ 站稳决策线上方（高于{sign}{diff_pct}%），已消化半年顶格量成本"
+        signal_str = f"✅站稳线上({sign}{diff_pct}%)"
     else:
-        signal_str = f"❌ 位于决策线下方（距决策线差{sign}{diff_pct}%），受半年顶格量套牢压制"
+        signal_str = f"❌位于线下({sign}{diff_pct}%)"
 
     return {
         "juece_price": juece_price,
@@ -756,21 +758,21 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         ratio_5 = round(cur_vol / ma5_vol, 2)
         diff_5_pct = round((cur_vol - ma5_vol) / ma5_vol * 100.0, 1)
         hit_5 = cur_vol >= ma5_vol
-        status_5 = f"✅ 达标5周期均量线({ratio_5}x, +{diff_5_pct}%)" if hit_5 else f"❌ 未达5周期均量线({ratio_5}x, {diff_5_pct}%)"
+        status_5 = f"✅达标({ratio_5}x, +{diff_5_pct}%)" if hit_5 else f"❌未达({ratio_5}x, {diff_5_pct}%)"
     else:
         ratio_5 = None
         hit_5 = False
-        status_5 = "⚠️ 样本不足"
+        status_5 = "⚠️样本不足"
 
     if ma89_vol > 0:
         ratio_89 = round(cur_vol / ma89_vol, 2)
         diff_89_pct = round((cur_vol - ma89_vol) / ma89_vol * 100.0, 1)
         hit_89 = cur_vol >= ma89_vol
-        status_89 = f"✅ 达标89周期均量线({ratio_89}x, +{diff_89_pct}%)" if hit_89 else f"❌ 未达89周期均量线({ratio_89}x, {diff_89_pct}%)"
+        status_89 = f"✅达标({ratio_89}x, +{diff_89_pct}%)" if hit_89 else f"❌未达({ratio_89}x, {diff_89_pct}%)"
     else:
         ratio_89 = None
         hit_89 = False
-        status_89 = "⚠️ 样本不足"
+        status_89 = "⚠️样本不足"
 
     cur_vol_wan = round(cur_vol / 10000.0, 2)
     ma5_wan = round(ma5_vol / 10000.0, 2) if ma5_vol > 0 else 0.0
@@ -790,10 +792,10 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         got = int(latest[f"cc_{p}"])
         ma_val = latest[f"ma{p}"]
         if pd.isna(ma_val):
-            detail_items.append(f"MA{p}:0/{w}分")
+            detail_items.append(f"MA{p}:0/{w}")
         else:
             arrow = "↑" if got > 0 else "↓"
-            detail_items.append(f"MA{p}({ma_val}{arrow}):{got}/{w}分")
+            detail_items.append(f"MA{p}({ma_val}{arrow}):{got}/{w}")
     score_breakdown_str = " ｜ ".join(detail_items)
 
     nx_price = float(latest["niuxiong"]) if pd.notna(latest["niuxiong"]) else 0.0
@@ -806,15 +808,15 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         nx_pos_label = f"线上走牛({nx_sign}{nx_diff_pct}%)" if above_nx else f"线下偏熊({nx_sign}{nx_diff_pct}%)"
 
         if prev_close < prev_nx and cur_close >= nx_price:
-            nx_signal = f"⚡【刚收盘突破牛熊线】站上{nx_price}元"
+            nx_signal = f"⚡刚收盘突破({nx_price}元)"
         elif prev_close >= prev_nx and cur_close < nx_price:
-            nx_signal = f"⚠️【刚收盘跌破牛熊线】跌破{nx_price}元"
+            nx_signal = f"⚠️刚收盘跌破({nx_price}元)"
         elif above_nx and cur_low <= nx_price * 1.015:
-            nx_signal = f"🛡️【回踩牛熊线守住】回踩{nx_price}元不破"
+            nx_signal = f"🛡️回踩守住({nx_price}元)"
         elif not above_nx and cur_high >= nx_price:
-            nx_signal = f"🚧【冲高受阻牛熊线】触及{nx_price}元回落"
+            nx_signal = f"🚧冲高受阻({nx_price}元)"
         else:
-            nx_signal = f"牛熊线斜率{nx_slope}"
+            nx_signal = f"斜率{nx_slope}"
     else:
         nx_diff_pct = 0.0
         above_nx = False
@@ -823,12 +825,12 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
 
     jc_info = compute_juece_line(df, window=120)
 
+    # 给大模型的高密度单行核心结论，大幅节省输入Token
     prompt_text = (
-        f"【核心五合一观测区：牛熊线 ｜ 决策线 ｜ 当天分数 ｜ 五天前分数 ｜ 量能（周期：{freq_label}）】\n"
-        f"1. 🐂🐻 **牛熊线(1.06×AHC22，前复权)**：**{nx_price}元** ｜ 当前收盘 {cur_close}元（**{nx_pos_label}**，{nx_signal}）\n"
-        f"2. 🧭 **决策线(近120周期顶格量收盘价，前复权)**：**{jc_info['juece_price']}元**（顶格量日期 {jc_info['peak_date']}，距今 {jc_info['bars_ago']} 根K线，顶格量 {jc_info['peak_vol_wan']}万股）｜ 判定 `C>=决策线`：**{'达标/站上' if jc_info['is_above'] else '未达标/线下'}**（{jc_info['signal_str']}）\n"
-        f"3. 🎯 **均线方向评分(满分100分)**：**当天分数：{today_score}分** ｜ **五天前分数({five_days_ago_date})：{five_days_ago_score}分**（各均线明细：{score_breakdown_str}）\n"
-        f"4. 📊 **量能双均线观测**：最新成交量 {cur_vol_wan}万股 ｜ 5周期均量线 {ma5_wan}万股（{status_5}） ｜ 89周期均量线 {ma89_wan}万股（{status_89}）"
+        f"牛熊线:{nx_price}元({nx_pos_label},{nx_signal}) ｜ "
+        f"决策线(近120K顶格量{jc_info['peak_date']}):{jc_info['juece_price']}元({jc_info['signal_str']}) ｜ "
+        f"均线评分:今日{today_score}分/5日前{five_days_ago_score}分 ｜ "
+        f"量能:{cur_vol_wan}万股(5均量{status_5},89均量{status_89})"
     )
 
     tag_5 = f"5均量:{'达标' if hit_5 else '未达'}({ratio_5}x)" if ratio_5 is not None else "5均量:N/A"
@@ -843,6 +845,7 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
     )
 
     return {
+        "cur_close": cur_close,
         "cur_vol_wan": cur_vol_wan,
         "ma5_wan": ma5_wan,
         "ma89_wan": ma89_wan,
@@ -859,10 +862,100 @@ def build_unified_core_observation(df: pd.DataFrame, freq_label: str) -> Dict[st
         "niuxiong_price": nx_price,
         "niuxiong_diff_pct": nx_diff_pct,
         "above_niuxiong": above_nx,
+        "niuxiong_pos_label": nx_pos_label,
+        "niuxiong_signal": nx_signal,
         "juece_info": jc_info,
         "ui_core_banner": ui_core_banner,
         "prompt_text": prompt_text
     }
+
+def render_python_quant_tables(pct_info: Dict[str, Any], core_obs: Dict[str, Any], latest_bar: Dict[str, Any]) -> str:
+    """
+    根源1核心落地：所有死公式指标、牛熊/决策线、均线评分、台阶线对照表（上方压力、下方支撑、差值百分比）
+    全部由 Python 毫秒级生成标准 HTML 卡片，1 个字都不让大模型生成，零延迟 + 100% 零幻觉。
+    """
+    cur_close = core_obs["cur_close"]
+    jc = core_obs["juece_info"]
+    ns = pct_info["nearest_support"]
+    nr = pct_info["nearest_resistance"]
+
+    # 1. 台阶线表格行（从高到低排列：先上方压力，再当前价标尺，再下方支撑）
+    level_rows_html = []
+    for lv in reversed(pct_info.get("resistance_nearby", [])):
+        is_nearest = abs(lv["price"] - nr["price"]) < 1e-4
+        tag = '<span class="q-badge q-res">紧邻上方压力</span>' if is_nearest else '<span class="q-badge q-res-sub">上方压力</span>'
+        level_rows_html.append(
+            f"<tr><td>{tag}</td><td>{lv['label']}</td><td class='q-num q-red'>{lv['price']:.2f}元</td><td>{lv['diff_desc']}</td></tr>"
+        )
+
+    level_rows_html.append(
+        f"<tr class='q-cur-row'><td><span class='q-badge q-cur'>当前收盘</span></td>"
+        f"<td>基准 {pct_info['base_low']:.2f}元 ({pct_info['base_date']} · +{pct_info['cur_gain_pct']}%)</td>"
+        f"<td class='q-num'>{cur_close:.2f}元</td><td>翻倍线：{pct_info['double_target']:.2f}元</td></tr>"
+    )
+
+    for lv in reversed(pct_info.get("support_nearby", [])):
+        is_nearest = abs(lv["price"] - ns["price"]) < 1e-4
+        tag = '<span class="q-badge q-sup">紧邻下方支撑</span>' if is_nearest else '<span class="q-badge q-sup-sub">下方支撑</span>'
+        level_rows_html.append(
+            f"<tr><td>{tag}</td><td>{lv['label']}</td><td class='q-num q-green'>{lv['price']:.2f}元</td><td>{lv['diff_desc']}</td></tr>"
+        )
+
+    trig_list = pct_info.get("triggers") or []
+    trig_html = (
+        f"<div class='q-trig'>⚡ <b>最新K线触发信号：</b>{' ； '.join(trig_list)}</div>"
+        if trig_list else
+        f"<div class='q-trig-muted'>📍 <b>当前通道位置：</b>运行在下方支撑 <b>{ns['price']:.2f}元</b> 与上方压力 <b>{nr['price']:.2f}元</b> 之间</div>"
+    )
+
+    html = f"""
+    <div class="py-quant-card">
+      <div class="py-quant-title">⚡ 量化多空与台阶线对照矩阵（Python 毫秒级直算 · 全口径前复权）</div>
+      <table class="q-table">
+        <thead>
+          <tr><th>核心维度</th><th>基准 / 关键价位</th><th>当前状态 / 差值</th><th>结构拆解明细</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><b>🐂🐻 牛熊分界线</b></td>
+            <td class="q-num">{core_obs['niuxiong_price']:.2f}元</td>
+            <td>{core_obs['niuxiong_pos_label']}</td>
+            <td>{core_obs['niuxiong_signal']}（1.06×AHC22）</td>
+          </tr>
+          <tr>
+            <td><b>🧭 顶格量决策线</b></td>
+            <td class="q-num">{jc['juece_price']:.2f}元</td>
+            <td>{jc['signal_str']}</td>
+            <td>近120K顶格量日 {jc['peak_date']}（{jc['peak_vol_wan']}万股）</td>
+          </tr>
+          <tr>
+            <td><b>🎯 均线趋势评分</b></td>
+            <td class="q-num">今日 {core_obs['today_score']}分 / 5日前 {core_obs['five_days_ago_score']}分</td>
+            <td>差值 {core_obs['today_score'] - core_obs['five_days_ago_score']:+d}分</td>
+            <td style="font-size:0.78rem;">{core_obs['score_breakdown_str']}</td>
+          </tr>
+          <tr>
+            <td><b>📊 量能与OBV</b></td>
+            <td class="q-num">{core_obs['cur_vol_wan']}万股</td>
+            <td>5均量 {core_obs['status_5']}</td>
+            <td>89均量 {core_obs['status_89']} ｜ OBV {latest_bar.get('obv')} (均线{latest_bar.get('obv_ma10')})</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="py-sub-title">📐 百分比台阶线对照表（标尺：{pct_info['anchor_mode']} · 中间层基准 {pct_info['mid_step']}元）</div>
+      <table class="q-table">
+        <thead>
+          <tr><th style="width:96px;">多空方向</th><th>百分比台阶</th><th style="width:92px;">前复权价</th><th>与当前价差值</th></tr>
+        </thead>
+        <tbody>
+          {''.join(level_rows_html)}
+        </tbody>
+      </table>
+      {trig_html}
+    </div>
+    """
+    return html
 
 FREQ_LABELS = {
     "d": "日线",
@@ -872,7 +965,7 @@ FREQ_LABELS = {
 }
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v650")
+    base_key = (ts_code, freq, "v700")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -881,36 +974,50 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
             return cached_df, cached_source + " · 极速缓存", cached_rt
 
     end_dt = get_beijing_now()
+    today_str = end_dt.strftime("%Y%m%d")
     is_realtime_patched = False
 
     if freq == "d":
-        # 20210101至今约5+年数据，充分覆盖MA250与TROUGHBARS(45)递推，同时减轻传输体积
-        s_str, e_str = "20210101", end_dt.strftime("%Y%m%d")
+        s_str = "20210101"
+        hist_key = (ts_code, today_str)
+
+        # 根源4核心落地：并行发起 1KB 实时快照；历史K线按交易日全天缓存（盘中只拉 1 次历史全量）
         rt_future = FETCH_POOL.submit(fetch_realtime_quote, ts_code, sina_code)
-        em_future = FETCH_POOL.submit(fetch_from_eastmoney_tdx, ts_code, s_str, e_str)
 
-        df = None
+        hist_df = None
         source = ""
-        try:
-            df = em_future.result()
-            source = "通达信同源前复权"
-        except Exception:
-            df = None
-
-        if df is None and TUSHARE_TOKEN:
+        if hist_key in HIST_DAY_CACHE:
+            hist_df, source = HIST_DAY_CACHE[hist_key]
+            source = source + "(全天日线缓存)"
+        else:
             try:
-                df = fetch_from_tushare(ts_code, s_str, e_str)
-                source = "Tushare前复权"
+                hist_df = fetch_from_eastmoney_tdx(ts_code, s_str, today_str)
+                source = "通达信同源前复权"
             except Exception:
-                df = None
+                hist_df = None
 
-        if df is None:
-            try:
-                df = fetch_from_baostock(bs_code, s_str, e_str, freq="d")
-                source = "Baostock前复权"
-            except Exception as e2:
-                raise HTTPException(status_code=502, detail=f"前复权行情获取失败: {str(e2)}")
+            if hist_df is None and TUSHARE_TOKEN:
+                try:
+                    hist_df = fetch_from_tushare(ts_code, s_str, today_str)
+                    source = "Tushare前复权"
+                except Exception:
+                    hist_df = None
 
+            if hist_df is None:
+                try:
+                    hist_df = fetch_from_baostock(bs_code, s_str, today_str, freq="d")
+                    source = "Baostock前复权"
+                except Exception as e2:
+                    raise HTTPException(status_code=502, detail=f"前复权行情获取失败: {str(e2)}")
+
+            # 剥离当日未收盘行，只把昨日及以前已定型的历史日线写入全天缓存
+            settled_df = hist_df[hist_df["trade_date"].astype(str) < today_str].reset_index(drop=True)
+            if settled_df.empty:
+                settled_df = hist_df.copy()
+            HIST_DAY_CACHE[hist_key] = (settled_df, source)
+            hist_df = settled_df
+
+        df = hist_df.copy()
         rt_quote = rt_future.result()
         if rt_quote and not df.empty:
             last_hist_date = str(df.iloc[-1]["trade_date"]).strip()
@@ -931,7 +1038,7 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
                 is_realtime_patched = True
     else:
         start_dt = end_dt - timedelta(days=90)
-        s_str, e_str = start_dt.strftime("%Y%m%d"), end_dt.strftime("%Y%m%d")
+        s_str, e_str = start_dt.strftime("%Y%m%d"), today_str
         source = f"Baostock前复权({FREQ_LABELS[freq]})"
         try:
             df = fetch_from_baostock(bs_code, s_str, e_str, freq=freq)
@@ -967,7 +1074,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, "v650")
+    cache_key = (ts_code, days, freq, clean_anchor, "v700")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -996,20 +1103,21 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         trough_pct=45.0 if freq == "d" else 12.0
     )
 
-    micro_bars = min(max(days, 20), 22) if freq == "d" else min(days, 25)
+    # 仅传近12根核心量价K线给大模型，大幅降低输入Token和首字延迟
+    micro_bars = min(max(days, 10), 12) if freq == "d" else min(days, 15)
     df_recent = df.tail(micro_bars).copy()
     for col in ["open", "high", "low", "close"]:
         df_recent[col] = df_recent[col].round(2)
 
-    # 精简CSV列，降低大模型输入Token耗时
     cols_out = [
         "trade_date", "open", "high", "low", "close", "pct_chg",
-        "vol", "vol_ratio", "niuxiong", "obv", "obv_ma10", "ma20", "ma50"
+        "vol_ratio", "obv", "obv_ma10", "ma20"
     ]
     csv_data = df_recent[cols_out].to_csv(index=False)
 
     raw_last = df_recent.iloc[-1].to_dict()
     latest_bar = {k: (None if pd.isna(v) else v) for k, v in raw_last.items()}
+    quant_tables_html = render_python_quant_tables(pct_info, core_obs, latest_bar)
 
     result: Dict[str, Any] = {
         "symbol": ts_code,
@@ -1024,64 +1132,100 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "ohlcv_csv": csv_data,
         "macro_block": macro_block,
         "pct_info": pct_info,
-        "core_obs": core_obs
+        "core_obs": core_obs,
+        "quant_tables_html": quant_tables_html
     }
     MARKET_CACHE[cache_key] = (now_ts, result)
     return result
 
-def call_zhipu(messages: List[Dict[str, str]], max_tokens: int = 1900) -> str:
-    if not ZHIPU_API_KEY:
-        raise HTTPException(status_code=500, detail="未在 Render 环境变量中配置 ZHIPU_API_KEY")
-    zhipu_url = "https://open.bigmodel.cn/api/paas/v4/chat/completions"
+def call_llm(messages: List[Dict[str, str]], max_tokens: int = 650) -> str:
+    if not LLM_API_KEY:
+        raise HTTPException(status_code=500, detail="未在环境变量中配置 ZHIPU_API_KEY / LLM_API_KEY")
     headers = {
-        "Authorization": f"Bearer {ZHIPU_API_KEY}",
+        "Authorization": f"Bearer {LLM_API_KEY}",
         "Content-Type": "application/json"
     }
     payload = {
-        "model": "glm-4-flash",
+        "model": LLM_MODEL,
         "messages": messages,
         "temperature": 0.2,
         "max_tokens": max_tokens
     }
-    resp = HTTP_SESSION.post(zhipu_url, headers=headers, json=payload, timeout=58)
+    resp = HTTP_SESSION.post(LLM_BASE_URL, headers=headers, json=payload, timeout=45)
     if resp.status_code != 200:
-        raise HTTPException(status_code=502, detail=f"智谱 API 调用失败 ({resp.status_code}): {resp.text}")
+        raise HTTPException(status_code=502, detail=f"大模型 API 调用失败 ({resp.status_code}): {resp.text}")
     resp_json = resp.json()
     try:
         return resp_json["choices"][0]["message"]["content"]
     except (KeyError, IndexError):
-        raise HTTPException(status_code=502, detail=f"智谱返回内容异常: {resp_json}")
+        raise HTTPException(status_code=502, detail=f"大模型返回内容异常: {resp_json}")
 
-ACTION_CARD_SPEC = """
-【大白话交易参考卡】（所有价位严格采用前复权价格，锚定最新K线与当前选定基准的百分比台阶线、翻倍线、牛熊线及决策线）：
-- **真假突破定性**：【真突破站稳台阶 / 假突破诱多陷阱 / 回踩台阶企稳蓄势 / 跌破台阶走弱】四选一 + 一句话理由（点明具体前复权台阶价位、牛熊线与决策线位置、量能达标状态）
-- **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一
-- **买点触发条件**：回踩 **XX.XX元**（前复权，必须严格低于当前价的下方支撑台阶/牛熊线/决策线）缩量企稳可低吸，或放量收盘站上 **XX.XX元**（前复权，必须严格高于当前价的上方压力台阶/翻倍线/决策线，量能同步达标5日/89日均量线）确认突破再进
-- **硬止损与目标位**：收盘跌破 **XX.XX元**（前复权，必须严格低于当前价的下方支撑位或波谷低价防线）无条件止损；往上第一目标先看 **XX.XX元**（前复权，必须严格高于当前价的上方压力位）"""
+def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 650) -> Generator[str, None, None]:
+    if not LLM_API_KEY:
+        raise HTTPException(status_code=500, detail="未在环境变量中配置 ZHIPU_API_KEY / LLM_API_KEY")
+    headers = {
+        "Authorization": f"Bearer {LLM_API_KEY}",
+        "Content-Type": "application/json"
+    }
+    payload = {
+        "model": LLM_MODEL,
+        "messages": messages,
+        "temperature": 0.2,
+        "max_tokens": max_tokens,
+        "stream": True
+    }
+    with HTTP_SESSION.post(LLM_BASE_URL, headers=headers, json=payload, timeout=45, stream=True) as resp:
+        if resp.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"大模型流式调用失败 ({resp.status_code}): {resp.text}")
+        for raw_line in resp.iter_lines(decode_unicode=True):
+            if not raw_line:
+                continue
+            line = raw_line.strip()
+            if not line.startswith("data:"):
+                continue
+            data_str = line[5:].strip()
+            if data_str == "[DONE]":
+                break
+            try:
+                obj = json.loads(data_str)
+                delta = obj["choices"][0].get("delta", {}).get("content", "")
+                if delta:
+                    yield delta
+            except Exception:
+                continue
 
-DUAL_OUTPUT_SPEC = f"""
-【严格双段输出格式要求】
-注意：所有历史与最新数据均已严格处理为**前复权价格**，你输出的所有价位必须严格基于前复权数据。言简意赅，直击要害，每条剖析控制在 2–3 句内，拒绝套话废话。
-【重要空间逻辑铁律】：任何价格**高于**最新收盘价的台阶线，只能称为**上方压力**；任何价格**低于或等于**最新收盘价的台阶线，才能称为**下方支撑**！严禁把高于当前价的台阶写成支撑！
-【去重与精简铁律】：决策线、牛熊线、当天分数、五天前分数、量能（5日/89日均量线）已在页面顶部状态栏完整展示，**不要**在第二部分（大白话速览）中再次单列模块重复罗列，也**不要**输出「五维核心要点速览」模块，避免与专业拆解冲突！
+# 根源1：大模型只输出 300-400 字以内的纯推理决策，绝对不生成任何表格和重复指标罗列
+LEAN_CORE_PROMPT_SPEC = """【极简高密度输出铁律（全篇严格控制在 300–400 字以内）】
+页面上方已由 Python 精确渲染了《量化多空与台阶线对照矩阵》（含牛熊线、顶格量决策线、均线评分、5/89均量及全部上下台阶价位差值），你**绝对不要**重复输出任何表格、**不要**罗列台阶线列表、**不要**重复复述牛熊线/决策线/均线评分数值！
+只做纯推理决策，严格按以下 4 点输出（每点 1–2 句短句，直给结论，所有价位以前复权为准，高于当前价只能叫压力，低于或等于当前价才能叫支撑）：
+- **威科夫与量价定性**：【真突破站稳 / 假突破诱多 / 回踩蓄势 / 破位走弱】四选一 + 1句话点明近期量价努力与结果（SOS/LPS/UT/ST等）。
+- **OBV资金与波浪定位**：1句话说明 OBV 与股价是否同步或顶底背离，当前处于道氏结构及波浪第几浪阶段。
+- **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一 + 1句话核心理由。
+- **精准买卖与硬止损卡**：回踩 **XX.XX元**（<=当前价的下方支撑）企稳低吸，或放量站上 **XX.XX元**（>当前价的上方压力）追进；收盘跌破 **XX.XX元**（<=当前价的下方防线）无条件止损，第一目标 **XX.XX元**。"""
 
-你必须在一次回复中输出两个独立部分，中间用独占一行的 `===PRO_DETAIL===` 严格分隔：
+def _build_analyze_context(req: "AnalyzeReq") -> tuple:
+    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
+    lb = data["latest_bar"]
+    pct_info = data["pct_info"]
+    core_obs = data["core_obs"]
+    unit_name = "日" if req.freq == "d" else f"根{data['freq_label']}"
 
-第一部分（放在 `===PRO_DETAIL===` 之前）：【专业五维量化与逐日/逐K线深度拆解（全前复权）】
-- 面向专业操盘手，直接展开深度量化拆解（引用具体日期/时间、前复权开高低收价格、通达信TROUGHBARS(45)波谷低价、百分比台阶价位与差值百分比、公式翻倍线、牛熊线 `niuxiong`、决策线、`vol_ratio`、OBV数值、MA20/MA50）：
-  1. **百分比台阶线、牛熊线与决策线博弈及近期逐K线微观拆解**：按时间顺序剖析近期 K 线对关键前复权百分比台阶线、牛熊分界线及半年顶格量决策线的试探、收盘站上或回踩动作，结合 5周期/89周期均量线验证突破/支撑有效性。
-  2. **威科夫结构与关键事件定位**：结合宏观波段高低点与近期量价，定位 SC/BC、AR、ST、Spring、UT/UTAD、SOS/LPS，分析“努力与结果”背离。
-  3. **OBV 能量潮定量验证**：对比宏观波段峰值与最新 `obv`、`obv_ma10` 的同步性，剖析资金流向与背离细节。
-  4. **道氏高低点序列与艾略特波浪推演**：完整梳理前复权宏观拐点序列与浪型划分，给出专业风控推演。
+    init_prompt = f"""标的：**{data['display_title']}**（全前复权 · 最新 {lb['trade_date']} 收 **{lb['close']}元**，涨跌 {lb['pct_chg']}%）
+宏观骨架：{data['macro_block']}
+台阶锚点：{pct_info['prompt_block']}
+核心指标：{core_obs['prompt_text']}
 
-===PRO_DETAIL===
+近{data['bars_count']}{unit_name}前复权CSV：
+{data['ohlcv_csv']}
+用户关注点：{req.question if req.question else '给出真假突破定性、买卖触发位与硬止损'}
 
-第二部分（放在 `===PRO_DETAIL===` 之后）：【大白话速览与交易参考卡】
-- 必须精简直白，与上方专业拆解结论严格一致，**严禁**重复单列“牛熊线/决策线/当天分数/五天前分数/量能”观测块，**严禁**输出“五维核心要点速览”，**仅包含以下 3 个核心模块**：
-  1. **一句话核心结论**：当前在哪个前复权百分比台阶、牛熊线与决策线附近博弈、结合大周期与量能是真突破还是诱多、散户该怎么应对。
-  2. **当前区间百分比台阶线对照表（严格区分下方支撑与上方压力）**：
-     - 注明当前基准低价（含 `中间层基准` 与 `翻倍线` 价位），并严格分清方向：先列**上方压力台阶**（价格 > 当前收盘价，写明`台阶名称 + 前复权价 + 距该压力还差几个点`），再列**下方支撑台阶**（价格 <= 当前收盘价，写明`台阶名称 + 前复权价 + 当前价高于该支撑几个点`），并明确标出**唯一紧邻上方压力**与**唯一紧邻下方支撑**。
-  3. {ACTION_CARD_SPEC}"""
+{LEAN_CORE_PROMPT_SPEC}"""
+
+    messages = [
+        {"role": "system", "content": "你是A股实战派量价操盘手。所有价格严格以前复权为准。页面已自动展示所有指标与台阶线表格，你只输出300-400字核心研判与交易参考卡，不写表格、不写客套话、不重复罗列已知数据。严禁把高于当前价的台阶写成支撑。"},
+        {"role": "user", "content": init_prompt}
+    ]
+    return data, init_prompt, messages
 
 class AnalyzeReq(BaseModel):
     symbol: str
@@ -1096,39 +1240,13 @@ def analyze_stock(req: AnalyzeReq):
     t0 = time.time()
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
-    
-    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
+
+    data, init_prompt, messages = _build_analyze_context(req)
     lb = data["latest_bar"]
     pct_info = data["pct_info"]
     core_obs = data["core_obs"]
-    jc_info = core_obs["juece_info"]
-    pct_block = pct_info["prompt_block"]
-    macro_block = data["macro_block"]
-    unit_name = "个交易日" if req.freq == "d" else f"根{data['freq_label']}"
-    rt_note = "（含最新实时行情快照拼接，全口径前复权）" if data.get("is_realtime_patched") else "（全口径前复权）"
 
-    init_prompt = f"""你是精通**威科夫操盘法、OBV能量潮、道氏理论、艾略特波浪理论**以及**通达信TROUGHBARS(45)波谷百分比台阶线战法、牛熊分界线、顶格量决策线战法**的A股实战派分析专家。
-标的：**{data['display_title']}**，双视野融合前复权数据如下{rt_note}：
-
-{macro_block}
-
-{pct_block}
-
-{core_obs['prompt_text']}
-
-【近期微观逐K线明细（最近 {data['bars_count']} {unit_name}，前复权CSV格式）】
-{data['ohlcv_csv']}
-
-最新K线({lb['trade_date']})快照：开{lb['open']} 高{lb['high']} 低{lb['low']} 收{lb['close']}({lb['pct_chg']}%)，OBV={lb['obv']}(均线{lb['obv_ma10']})，MA20={lb['ma20']}，MA50={lb['ma50']}。
-用户关注点：{req.question if req.question else '结合前复权宏观波段背景与微观量价，基于通达信TROUGHBARS(45)波谷低价严格区分下方支撑与上方压力台阶并列出差值几个点，给出买卖参考'}
-
-{DUAL_OUTPUT_SPEC}"""
-
-    messages = [
-        {"role": "system", "content": "你是一位兼顾专业量化盘口拆解与通俗直白表达的A股实战操盘专家，所有价格严格以前复权为准，严格遵守 `===PRO_DETAIL===` 双段输出格式。言简意赅，拒绝套话。牢记空间逻辑铁律：高于当前收盘价的台阶只能叫压力，低于或等于当前收盘价的台阶才能叫支撑，绝不混淆！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，第二部分大白话速览中绝不重复罗列，也绝不输出五维核心要点速览，仅保留一句话核心结论、当前区间百分比台阶线对照表、大白话交易参考卡。"},
-        {"role": "user", "content": init_prompt}
-    ]
-    result_text = call_zhipu(messages, max_tokens=1900)
+    result_text = call_llm(messages, max_tokens=650)
     elapsed = round(time.time() - t0, 1)
 
     return {
@@ -1142,12 +1260,70 @@ def analyze_stock(req: AnalyzeReq):
         "latest_close": lb["close"],
         "pct_banner": pct_info["ui_banner"],
         "core_banner": core_obs["ui_core_banner"],
+        "quant_tables_html": data["quant_tables_html"],
         "base_low": pct_info["base_low"],
         "base_date": pct_info["base_date"],
         "elapsed_sec": elapsed,
         "init_prompt": init_prompt,
         "analysis": result_text
     }
+
+@app.post("/api/analyze_stream")
+def analyze_stock_stream(req: AnalyzeReq):
+    t0 = time.time()
+    if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
+        raise HTTPException(status_code=401, detail="访问密码错误或未填写")
+
+    data, init_prompt, messages = _build_analyze_context(req)
+    lb = data["latest_bar"]
+    pct_info = data["pct_info"]
+    core_obs = data["core_obs"]
+    data_elapsed = round(time.time() - t0, 2)
+
+    def event_generator():
+        meta_payload = {
+            "type": "meta",
+            "symbol": data["symbol"],
+            "name": data["name"],
+            "display_title": data["display_title"],
+            "freq": req.freq,
+            "freq_label": data["freq_label"],
+            "data_source": data["data_source"],
+            "latest_date": str(lb["trade_date"]),
+            "latest_close": lb["close"],
+            "pct_banner": pct_info["ui_banner"],
+            "core_banner": core_obs["ui_core_banner"],
+            "quant_tables_html": data["quant_tables_html"],
+            "init_prompt": init_prompt,
+            "data_elapsed_sec": data_elapsed
+        }
+        yield f"data: {json.dumps(meta_payload, ensure_ascii=False)}\n\n"
+
+        full_chunks = []
+        try:
+            for token in stream_llm(messages, max_tokens=650):
+                full_chunks.append(token)
+                yield f"data: {json.dumps({'type': 'delta', 'content': token}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+            return
+
+        total_elapsed = round(time.time() - t0, 1)
+        done_payload = {
+            "type": "done",
+            "analysis": "".join(full_chunks),
+            "elapsed_sec": total_elapsed
+        }
+        yield f"data: {json.dumps(done_payload, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
+    )
 
 class ChatReq(BaseModel):
     symbol: str
@@ -1162,10 +1338,11 @@ def chat_followup(req: ChatReq):
     t0 = time.time()
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
-    
+
     latest_snippet = ""
     updated_banner = ""
     updated_core_banner = ""
+    updated_tables_html = ""
     try:
         fresh_data = get_wyckoff_data(
             req.symbol,
@@ -1176,37 +1353,33 @@ def chat_followup(req: ChatReq):
         lb = fresh_data["latest_bar"]
         pct_info = fresh_data["pct_info"]
         core_obs = fresh_data["core_obs"]
-        jc_info = core_obs["juece_info"]
-        pct_block = pct_info["prompt_block"]
         updated_banner = pct_info["ui_banner"]
         updated_core_banner = core_obs["ui_core_banner"]
+        updated_tables_html = fresh_data["quant_tables_html"]
         latest_snippet = (
-            f"\n\n【同步最新前复权{fresh_data['bars_count']}根{fresh_data['freq_label']} ({fresh_data['display_title']}，最新 {lb['trade_date']} 前复权收 {lb['close']}，牛熊线 {core_obs['niuxiong_price']}元，决策线 {jc_info['juece_price']}元，当天评分 {core_obs['today_score']}分，五天前评分 {core_obs['five_days_ago_score']}分)】\n"
-            f"{fresh_data['ohlcv_csv']}\n"
-            f"{pct_block}\n"
-            f"{core_obs['prompt_text']}\n"
-            f"【追问回答铁律】所有价格严格以前复权为准！低于当前价才是支撑，高于当前价只能叫压力！本次为多轮追问，**不需要**再写专业版逐日分析，也**不要**输出 `===PRO_DETAIL===`！顶部状态栏已展示牛熊线、决策线、当天分数、五天前分数、量能，请勿重复单列罗列；只用通俗直白的大白话直接回答用户问题，并包含：\n"
-            f"1) 当前启用基准下的**百分比台阶线对照表**（严格区分下方支撑与上方压力，附对应前复权价格及当前差值百分比几个点）；\n"
-            f"2) 末尾更新紧凑的{ACTION_CARD_SPEC}"
+            f"\n\n【最新前复权状态 ({fresh_data['display_title']}，{lb['trade_date']} 收 {lb['close']}元)】\n"
+            f"{pct_info['prompt_block']} ｜ {core_obs['prompt_text']}\n"
+            f"【追问铁律】页面已展示台阶线与指标表格，**不要**输出任何表格，**不要**重复罗列指标，只用 200 字以内的大白话直接回答用户问题，并在末尾给出一句话买卖触发位与硬止损位（低于当前价才是支撑，高于当前价才是压力）。"
         )
     except Exception:
-        latest_snippet = f"\n\n（注：所有价格严格以前复权为准，基于历史上下文最新K线推演，不需要再写专业版逐日分析，也不要输出 `===PRO_DETAIL===`，直接大白话解答并列出严格区分支撑与压力的台阶线及差值几个点，并在末尾更新{ACTION_CARD_SPEC}）"
+        latest_snippet = "\n\n（全前复权推演：不写表格，直接200字内大白话回答并给出买卖与止损价位）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是一位说话直白、实战派的A股操盘手。所有价格严格以前复权为准。严禁把高于当前价的台阶线写成支撑！回答用户追问时，绝对不要重复输出专业版逐日拆解，也不要重复罗列顶部状态栏已有的牛熊线/决策线/分数/量能明细，只给通俗易懂的直接解答，列出严格区分支撑与压力的百分比台阶线对照表（附价格及当前差值几个点），以及买卖止损价位卡。"}
+        {"role": "system", "content": "你是A股实战派操盘手。所有价格严格以前复权为准。低于当前价才是支撑，高于当前价只能叫压力。追问回答控制在200字以内，不画表格、不重复罗列状态栏数据，直接给结论与买卖止损价。"}
     ] + patched_messages
 
-    reply = call_zhipu(full_messages, max_tokens=1000)
+    reply = call_llm(full_messages, max_tokens=500)
     elapsed = round(time.time() - t0, 1)
     return {
         "reply": reply,
         "elapsed_sec": elapsed,
         "pct_banner": updated_banner,
-        "core_banner": updated_core_banner
+        "core_banner": updated_core_banner,
+        "quant_tables_html": updated_tables_html
     }
 
 @app.get("/", response_class=HTMLResponse)
@@ -1264,23 +1437,42 @@ def index_page():
   .progress-box { background: #1e293b; border: 1px solid #0284c7; border-radius: 8px; padding: 10px 14px; margin-bottom: 12px; display: none; }
   .progress-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.88rem; color: #38bdf8; margin-bottom: 6px; font-weight: bold; }
   .progress-track { width: 100%; height: 5px; background: #0f172a; border-radius: 999px; overflow: hidden; }
-  .progress-fill { height: 100%; width: 5%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.4s ease; }
+  .progress-fill { height: 100%; width: 5%; background: linear-gradient(90deg, #0284c7, #38bdf8); transition: width 0.25s ease; }
   .progress-sub { font-size: 0.78rem; color: #94a3b8; margin-top: 4px; }
   .msg-box { margin-bottom: 12px; padding: 12px 14px; border-radius: 10px; }
   .msg-ai { background: #1e293b; border-left: 3px solid #38bdf8; }
   .msg-user { background: #172554; border-right: 3px solid #60a5fa; margin-left: 20px; }
   .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed #334155; }
   .msg-role { font-size: 0.82rem; color: #94a3b8; font-weight: bold; }
-  .pro-panel { display: block; margin-bottom: 12px; padding: 12px 14px; background: #0f172a; border: 1px solid #334155; border-left: 3px solid #f59e0b; border-radius: 8px; }
-  .pro-panel-title { font-size: 0.88rem; color: #fbbf44; font-weight: bold; margin-bottom: 8px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; }
+
+  /* Python 直算量化表格样式 */
+  .py-quant-card { background: #0f172a; border: 1px solid #334155; border-left: 3px solid #10b981; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; overflow-x: auto; }
+  .py-quant-title { font-size: 0.88rem; color: #34d399; font-weight: bold; margin-bottom: 8px; }
+  .py-sub-title { font-size: 0.84rem; color: #93c5fd; font-weight: bold; margin: 10px 0 6px; }
+  .q-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-bottom: 4px; }
+  .q-table th { background: #1e293b; color: #94a3b8; text-align: left; padding: 6px 8px; border-bottom: 1px solid #334155; white-space: nowrap; }
+  .q-table td { padding: 6px 8px; border-bottom: 1px solid #1e293b; color: #e2e8f0; vertical-align: middle; }
+  .q-num { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: bold; white-space: nowrap; }
+  .q-red { color: #f87171; }
+  .q-green { color: #34d399; }
+  .q-cur-row { background: rgba(56, 189, 248, 0.12); font-weight: bold; }
+  .q-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 0.74rem; font-weight: bold; white-space: nowrap; }
+  .q-res { background: rgba(239, 68, 68, 0.22); color: #fca5a5; border: 1px solid #ef4444; }
+  .q-res-sub { background: rgba(239, 68, 68, 0.1); color: #fca5a5; }
+  .q-sup { background: rgba(16, 185, 129, 0.22); color: #6ee7b7; border: 1px solid #10b981; }
+  .q-sup-sub { background: rgba(16, 185, 129, 0.1); color: #6ee7b7; }
+  .q-cur { background: #0284c7; color: #fff; }
+  .q-trig { margin-top: 6px; padding: 6px 8px; background: rgba(245, 158, 11, 0.14); border: 1px solid #d97706; border-radius: 6px; color: #fcd34d; font-size: 0.81rem; }
+  .q-trig-muted { margin-top: 6px; padding: 5px 8px; background: #1e293b; border-radius: 6px; color: #94a3b8; font-size: 0.8rem; }
+
   .simple-panel { padding: 10px 12px; background: #162032; border: 1px solid #1e3a8a; border-left: 3px solid #38bdf8; border-radius: 8px; }
-  .simple-panel-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; }
+  .simple-panel-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
   .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 1.0rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
   .msg-body h2:first-child, .msg-body h3:first-child { margin-top: 2px; }
   .msg-body p { margin: 4px 0; }
   .msg-body strong { color: #fbbf44; }
   .msg-body ul, .msg-body ol { padding-left: 18px; margin: 3px 0; }
-  .msg-body li { margin-bottom: 3px; }
+  .msg-body li { margin-bottom: 4px; }
   #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
   #chat-inner { max-width: 940px; margin: 0 auto; display: grid; grid-template-columns: 1fr 104px; gap: 8px; }
 
@@ -1296,7 +1488,7 @@ def index_page():
 </head>
 <body>
   <h1>
-    <span>📈 A股研判终端</span>
+    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡极速流式直算版</small></span>
   </h1>
   <div class="card">
     <div class="control-grid">
@@ -1406,13 +1598,13 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⏳ 正在并行获取前复权行情、通达信TROUGHBARS(45)波谷低价与波段骨架...</span>
-      <span id="progress-timer">已耗时 0.0s / 预计 ~8s</span>
+      <span id="progress-stage">⚡ 极速拉取实时快照与全天缓存日线...</span>
+      <span id="progress-timer">已耗时 0.0s / 预计 ~2s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div class="progress-sub" id="progress-sub">正在测算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...</div>
+    <div class="progress-sub" id="progress-sub">Python 毫秒级计算台阶线、牛熊线、顶格量决策线，随后流式推送核心交易结论...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -1434,7 +1626,7 @@ def index_page():
   </div>
 
 <script>
-const STORAGE_KEY = 'wyckoff_4d_records_v6';
+const STORAGE_KEY = 'wyckoff_4d_records_v7';
 const MAX_BATCH_COUNT = 5;
 const BATCH_CONCURRENCY = 4;
 
@@ -1451,7 +1643,7 @@ let isBatchRunning = false;
 let prefetchTimer = null;
 let lastPrefetchKey = "";
 
-// 输满6位代码或切换周期时静默预热后端行情缓存
+// 输满6位代码或切换周期时静默预热后端全天历史日线缓存
 function schedulePrefetch() {
   if (prefetchTimer) clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
@@ -1463,7 +1655,7 @@ function schedulePrefetch() {
     if (key === lastPrefetchKey) return;
     lastPrefetchKey = key;
     fetch(`/api/wyckoff_data?symbol=${encodeURIComponent(raw)}&days=${daysStr}&freq=${encodeURIComponent(freq)}`).catch(() => {});
-  }, 300);
+  }, 250);
 }
 
 function parseStockCodes(rawText) {
@@ -1632,6 +1824,7 @@ async function startBatchAnalysis() {
           data.latest_close,
           data.pct_banner,
           data.core_banner,
+          data.quant_tables_html || '',
           msgs
         );
 
@@ -1680,12 +1873,11 @@ function startTimer(isFollowup = false) {
   const pStage = document.getElementById('progress-stage');
   const pTimer = document.getElementById('progress-timer');
   const pFill = document.getElementById('progress-fill');
-  const pSub = document.getElementById('progress-sub');
   const sendBtn = document.getElementById('send-btn');
 
   if (!isFollowup) {
     pBox.style.display = 'block';
-    pFill.style.width = '10%';
+    pFill.style.width = '20%';
   }
 
   timerInterval = setInterval(() => {
@@ -1697,24 +1889,16 @@ function startTimer(isFollowup = false) {
       return;
     }
 
-    if (numSec <= 2.0) {
-      pStage.innerText = '📡 阶段 1/3：并行获取前复权行情、通达信TROUGHBARS(45)波谷与牛熊决策线...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~8s`;
-      pFill.style.width = Math.min(30, 10 + numSec * 10) + '%';
-      pSub.innerText = '正在计算台阶线支撑/压力价差、翻倍线、牛熊线、半年顶格量决策线、当天/五天前评分及5日/89日均量线...';
-    } else if (numSec <= 10.0) {
-      pStage.innerText = '🧠 阶段 2/3：生成【专业五维逐日拆解】与【台阶线对照及交易卡】...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~9s`;
-      pFill.style.width = Math.min(86, 30 + (numSec - 2) * 7) + '%';
-      pSub.innerText = '正在交叉验证前复权宏观波段结构、台阶线支撑压力、牛熊线与决策线信号...';
+    if (numSec <= 0.8) {
+      pStage.innerText = '⚡ 阶段 1/2：全天日线缓存 + 1KB实时快照拼接，Python直算指标表格...';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~2s`;
+      pFill.style.width = Math.min(55, 20 + numSec * 40) + '%';
     } else {
-      const remain = Math.max(0, (45 - numSec)).toFixed(0);
-      pStage.innerText = '⚡ 阶段 3/3：云端实例唤醒或深度推演中...';
-      pTimer.innerText = `已耗时 ${sec}s ｜ 约剩 ${remain}s`;
-      pFill.style.width = Math.min(96, 86 + (numSec - 10) * 0.3) + '%';
-      pSub.innerText = '即将输出结果，请稍候...';
+      pStage.innerText = '🧠 阶段 2/2：大模型极简核心研判与交易参考卡流式生成中...';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~2.5s`;
+      pFill.style.width = Math.min(95, 55 + (numSec - 0.8) * 15) + '%';
     }
-  }, 200);
+  }, 150);
 }
 
 function stopTimer() {
@@ -1761,7 +1945,6 @@ function setChatEnabled(enabled) {
 }
 
 window.onload = () => {
-  // 页面加载即静默唤醒云端容器 + 预热默认股票行情缓存
   fetch('/health', { method: 'HEAD' }).catch(() => {});
   schedulePrefetch();
 
@@ -1801,7 +1984,7 @@ function renderHistoryDropdown() {
     }).join('');
 }
 
-function saveRecordWithId(recId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, messages) {
+function saveRecordWithId(recId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, quantTablesHtml, messages) {
   const records = getRecords();
   const nowStr = new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
   const idx = records.findIndex(r => r.id === recId);
@@ -1817,6 +2000,7 @@ function saveRecordWithId(recId, symbol, displayTitle, freq, days, anchor, dataS
     latestClose,
     pctBanner: pctBanner || "",
     coreBanner: coreBanner || "",
+    quantTablesHtml: quantTablesHtml || "",
     updatedAt: nowStr,
     messages
   };
@@ -1827,11 +2011,11 @@ function saveRecordWithId(recId, symbol, displayTitle, freq, days, anchor, dataS
   saveRecords(records);
 }
 
-function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, messages) {
+function upsertCurrentRecord(symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, quantTablesHtml, messages) {
   if (!currentRecordId) {
     currentRecordId = 'rec_' + Date.now();
   }
-  saveRecordWithId(currentRecordId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, messages);
+  saveRecordWithId(currentRecordId, symbol, displayTitle, freq, days, anchor, dataSource, latestDate, latestClose, pctBanner, coreBanner, quantTablesHtml, messages);
 }
 
 function loadSelectedHistory() {
@@ -1882,7 +2066,8 @@ function loadSelectedHistory() {
 
   for (let i = 1; i < chatHistory.length; i++) {
     const msg = chatHistory[i];
-    appendMessage(msg.role, msg.content, false);
+    const tablesHtml = (i === 1 && msg.role === 'assistant') ? (rec.quantTablesHtml || '') : '';
+    appendMessage(msg.role, msg.content, false, "", tablesHtml);
   }
   if (!isBatchRunning) setChatEnabled(true);
 }
@@ -1909,8 +2094,7 @@ function exportMarkdown() {
   }
   for (let i = 1; i < chatHistory.length; i++) {
     const m = chatHistory[i];
-    const cleanText = m.content.replace('===PRO_DETAIL===', '\n\n---\n### 💡 台阶线对照与交易参考卡（全前复权）\n');
-    md += m.role === 'user' ? `## 🧑‍💻 追问\n${cleanText}\n\n---\n\n` : `## 🤖 研判结论\n${cleanText}\n\n---\n\n`;
+    md += m.role === 'user' ? `## 🧑‍💻 追问\n${m.content}\n\n---\n\n` : `## 🤖 核心研判与交易参考卡\n${m.content}\n\n---\n\n`;
   }
   const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
   const a = document.createElement('a');
@@ -1919,7 +2103,26 @@ function exportMarkdown() {
   a.click();
 }
 
-function appendMessage(role, rawText, autoScroll = true, footerNote = "") {
+function createStreamingAssistantCard(quantTablesHtml) {
+  const stream = document.getElementById('chat-stream');
+  const div = document.createElement('div');
+  div.className = 'msg-box msg-ai';
+  div.innerHTML = `
+    <div class="msg-header">
+      <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（全前复权）</span>
+      <span class="stream-badge" style="font-size:0.76rem;color:#38bdf8;">⚡ 流式推演中...</span>
+    </div>
+    ${quantTablesHtml || ''}
+    <div class="simple-panel">
+      <div class="simple-panel-title"><span>🎯 核心研判与交易参考卡</span></div>
+      <div class="msg-body stream-target"></div>
+    </div>
+  `;
+  stream.appendChild(div);
+  return div;
+}
+
+function appendMessage(role, rawText, autoScroll = true, footerNote = "", quantTablesHtml = "") {
   const stream = document.getElementById('chat-stream');
   const div = document.createElement('div');
   div.className = role === 'user' ? 'msg-box msg-user' : 'msg-box msg-ai';
@@ -1927,38 +2130,16 @@ function appendMessage(role, rawText, autoScroll = true, footerNote = "") {
   if (role === 'user') {
     div.innerHTML = `<div class="msg-role" style="margin-bottom:4px;">🧑‍💻 你的追问</div><div class="msg-body">${renderCompactMarkdown(rawText)}</div>`;
   } else {
-    const parts = rawText.split('===PRO_DETAIL===');
-    let proPart = '';
-    let simplePart = '';
-
-    if (parts.length > 1) {
-      const firstBlock = parts[0].trim();
-      const secondBlock = parts.slice(1).join('\n').trim();
-      if (firstBlock.includes('【大白话') && !secondBlock.includes('【大白话')) {
-        simplePart = firstBlock;
-        proPart = secondBlock;
-      } else {
-        proPart = firstBlock;
-        simplePart = secondBlock;
-      }
-    } else {
-      simplePart = rawText;
-    }
-
-    const proPanelHtml = proPart
-      ? `<div class="pro-panel"><div class="pro-panel-title">🔬 专业五维量化与逐日/逐K线深度拆解（全前复权）</div><div class="msg-body">${renderCompactMarkdown(proPart)}</div></div>`
-      : '';
-    const simplePanelHtml = simplePart
-      ? `<div class="simple-panel"><div class="simple-panel-title">📐 区间百分比台阶线对照与交易参考卡（全前复权）</div><div class="msg-body">${renderCompactMarkdown(simplePart)}</div></div>`
-      : '';
     const noteHtml = footerNote ? `<div style="font-size:0.76rem;color:#64748b;margin-top:6px;">${footerNote}</div>` : '';
-
     div.innerHTML = `
       <div class="msg-header">
         <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（全前复权）</span>
       </div>
-      ${proPanelHtml}
-      ${simplePanelHtml}
+      ${quantTablesHtml || ''}
+      <div class="simple-panel">
+        <div class="simple-panel-title"><span>🎯 核心研判与交易参考卡</span></div>
+        <div class="msg-body">${renderCompactMarkdown(rawText)}</div>
+      </div>
       ${noteHtml}
     `;
   }
@@ -2003,7 +2184,7 @@ async function startAnalysis() {
   if (code) localStorage.setItem('wyckoff_code', code);
 
   btn.disabled = true;
-  btn.innerText = '研判中...';
+  btn.innerText = '极速研判中...';
   stream.innerHTML = '';
   chatHistory = [];
   currentRecordId = null;
@@ -2019,35 +2200,102 @@ async function startAnalysis() {
   startTimer(false);
 
   try {
-    const resp = await fetch('/api/analyze', {
+    const resp = await fetch('/api/analyze_stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ symbol, days, freq, anchor, question, code })
     });
-    const data = await resp.json();
-    if (!resp.ok) throw new Error(data.detail || '请求失败');
+
+    if (!resp.ok) {
+      let errDetail = '请求失败';
+      try {
+        const errJson = await resp.json();
+        errDetail = errJson.detail || errDetail;
+      } catch {}
+      throw new Error(errDetail);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buffer = '';
+    let metaObj = null;
+    let cardDiv = null;
+    let targetEl = null;
+    let accumulatedText = '';
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n\n');
+      buffer = lines.pop() || '';
+
+      for (const block of lines) {
+        const line = block.trim();
+        if (!line.startsWith('data:')) continue;
+        const payload = JSON.parse(line.slice(5).trim());
+
+        if (payload.type === 'meta') {
+          metaObj = payload;
+          currentSymbol = payload.symbol;
+          currentDisplayTitle = payload.display_title || payload.symbol;
+          currentFreq = payload.freq;
+          statusWrap.style.display = 'block';
+          metaText.innerText = `标的：${currentDisplayTitle} ｜ ${payload.data_source} ｜ 最新：${payload.latest_date} (收 ${payload.latest_close}) ｜ 算表 ${payload.data_elapsed_sec}s`;
+          if (payload.pct_banner) {
+            pctRuler.style.display = 'flex';
+            pctRuler.innerText = payload.pct_banner;
+          }
+          if (payload.core_banner) {
+            coreRuler.style.display = 'flex';
+            coreRuler.innerText = payload.core_banner;
+          }
+          // Python 算死的表格瞬间上屏，不等大模型
+          cardDiv = createStreamingAssistantCard(payload.quant_tables_html || '');
+          targetEl = cardDiv.querySelector('.stream-target');
+        } else if (payload.type === 'delta') {
+          accumulatedText += payload.content;
+          if (targetEl) {
+            targetEl.innerHTML = renderCompactMarkdown(accumulatedText);
+          }
+        } else if (payload.type === 'error') {
+          throw new Error(payload.detail || '流式推演异常');
+        } else if (payload.type === 'done') {
+          stopTimer();
+          const finalAnalysis = payload.analysis || accumulatedText;
+          if (targetEl) {
+            targetEl.innerHTML = renderCompactMarkdown(finalAnalysis);
+          }
+          if (cardDiv) {
+            const badge = cardDiv.querySelector('.stream-badge');
+            if (badge) badge.innerText = `✅ 总耗时 ${payload.elapsed_sec}s`;
+          }
+          if (metaObj) {
+            metaText.innerText = `标的：${currentDisplayTitle} ｜ ${metaObj.data_source} ｜ 最新：${metaObj.latest_date} (收 ${metaObj.latest_close}) ｜ 总耗时 ${payload.elapsed_sec}s`;
+            chatHistory = [
+              { role: 'user', content: metaObj.init_prompt },
+              { role: 'assistant', content: finalAnalysis }
+            ];
+            upsertCurrentRecord(
+              metaObj.symbol,
+              currentDisplayTitle,
+              metaObj.freq,
+              days,
+              anchor,
+              metaObj.data_source,
+              metaObj.latest_date,
+              metaObj.latest_close,
+              metaObj.pct_banner,
+              metaObj.core_banner,
+              metaObj.quant_tables_html || '',
+              chatHistory
+            );
+          }
+        }
+      }
+    }
 
     stopTimer();
-    currentSymbol = data.symbol;
-    currentDisplayTitle = data.display_title || data.symbol;
-    currentFreq = data.freq;
-    statusWrap.style.display = 'block';
-    metaText.innerText = `标的：${currentDisplayTitle} ｜ ${data.data_source} ｜ 最新：${data.latest_date} (收 ${data.latest_close}) ｜ ${data.elapsed_sec}s`;
-    if (data.pct_banner) {
-      pctRuler.style.display = 'flex';
-      pctRuler.innerText = data.pct_banner;
-    }
-    if (data.core_banner) {
-      coreRuler.style.display = 'flex';
-      coreRuler.innerText = data.core_banner;
-    }
-
-    chatHistory = [
-      { role: 'user', content: data.init_prompt },
-      { role: 'assistant', content: data.analysis }
-    ];
-    upsertCurrentRecord(data.symbol, currentDisplayTitle, data.freq, days, anchor, data.data_source, data.latest_date, data.latest_close, data.pct_banner, data.core_banner, chatHistory);
-    appendMessage('assistant', data.analysis);
     setChatEnabled(true);
     document.getElementById('followup-input').focus();
   } catch (e) {
@@ -2122,11 +2370,12 @@ async function sendFollowup() {
         existing.latestClose,
         data.pct_banner || existing.pctBanner,
         data.core_banner || existing.coreBanner,
+        data.quant_tables_html || existing.quantTablesHtml || '',
         chatHistory
       );
     }
 
-    appendMessage('assistant', data.reply, true, `本轮同步最新前复权K线推演耗时 ${data.elapsed_sec}s`);
+    appendMessage('assistant', data.reply, true, `本轮同步最新前复权推演耗时 ${data.elapsed_sec}s`);
   } catch (e) {
     stopTimer();
     chatHistory.pop();
