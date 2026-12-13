@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.1.1")
+app = FastAPI(title="A股研判终端", version="7.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -75,7 +75,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.1.1",
+        "version": "7.2.0",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -1023,7 +1023,7 @@ FREQ_LABELS = {
 }
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v711")
+    base_key = (ts_code, freq, "v720")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1148,7 +1148,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, "v711")
+    cache_key = (ts_code, days, freq, clean_anchor, "v720")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -1211,7 +1211,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     MARKET_CACHE[cache_key] = (now_ts, result)
     return result
 
-def call_llm(messages: List[Dict[str, str]], max_tokens: int = 550) -> str:
+def call_llm(messages: List[Dict[str, str]], max_tokens: int = 1100) -> str:
     if not LLM_API_KEY:
         raise HTTPException(status_code=500, detail="未在环境变量中配置 ZHIPU_API_KEY / LLM_API_KEY")
     headers = {
@@ -1233,7 +1233,7 @@ def call_llm(messages: List[Dict[str, str]], max_tokens: int = 550) -> str:
     except (KeyError, IndexError):
         raise HTTPException(status_code=502, detail=f"大模型返回内容异常: {resp_json}")
 
-def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 550) -> Generator[str, None, None]:
+def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 1100) -> Generator[str, None, None]:
     if not LLM_API_KEY:
         raise HTTPException(status_code=500, detail="未在环境变量中配置 ZHIPU_API_KEY / LLM_API_KEY")
     headers = {
@@ -1267,13 +1267,18 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 550) -> Generat
             except Exception:
                 continue
 
-LEAN_CORE_PROMPT_SPEC = """【极简高密度输出铁律（全篇严格控制在 300–380 字以内）】
-页面上方已由 Python 精确渲染了《量化多空与台阶线对照矩阵》（含牛熊线、顶格量决策线、均线评分、5/89均量及全部上下台阶价位差值），你**绝对不要**重复输出任何表格、**不要**罗列台阶线列表、**不要**重复复述牛熊线/决策线/均线评分数值！
-只做纯推理决策，严格按以下 4 点输出（每点 1–2 句短句，直给结论，所有价位以前复权为准，高于当前价只能叫压力，低于或等于当前价才能叫支撑）：
-- **威科夫与量价定性**：【真突破站稳 / 假突破诱多 / 回踩蓄势 / 破位走弱】四选一 + 1句话点明近期量价努力与结果（SOS/LPS/UT/ST等）。
-- **OBV资金与波浪定位**：1句话说明 OBV 与股价是否同步或顶底背离，当前处于道氏结构及波浪第几浪阶段。
-- **直接操作建议**：【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】四选一 + 1句话核心理由。
-- **精准买卖与硬止损卡**：回踩 **XX.XX元**（<=当前价的下方支撑）企稳低吸，或放量站上 **XX.XX元**（>当前价的上方压力）追进；收盘跌破 **XX.XX元**（<=当前价的下方防线）无条件止损，第一目标 **XX.XX元**。"""
+LEAN_CORE_PROMPT_SPEC = """【充实实战版输出规范（全篇控制在 550–750 字，信息密度拉满）】
+页面紧接着你的下方已由 Python 精确渲染《量化多空与台阶线对照矩阵》（含牛熊线、顶格量决策线、均线评分、5/89均量及全部上下台阶价位差值），你**绝对不要**画任何 Markdown 表格、**不要**罗列台阶线列表、**不要**重复抄写上方已有的指标数值表！
+将全部篇幅聚焦于深度盘面推演与实战操盘计划，严格按以下 4 部分展开（所有价格严格以前复权为准，高于当前价只能叫压力，低于或等于当前价才能叫支撑）：
+
+1. **威科夫主力行为与量价定性**：给出【真突破站稳 / 假突破诱多 / 回踩蓄势 / 破位走弱】核心定性；结合近几日 K 线实体、上下影线及量比变化，拆解主力是在放量抢筹（SOS/LPS）、缩量洗盘（ST），还是借利好滞涨派发（UT/BC），点明当前多空博弈的真实强弱。
+2. **OBV 资金流向与道氏/波浪结构定位**：结合宏观拐点与 OBV 曲线，判断资金是同步流入还是存在顶底背离；明确当前处于道氏上升/震荡/下降结构中的具体位置，以及波浪推进阶段（如主升浪启动、中继蓄势、末端背离或反抽浪），评估上方空间与套牢盘抛压。
+3. **多空双剧本推演与操作定调**：明确给出【空仓观望 / 回踩低吸 / 放量追进 / 逢高减仓】操作定调；分别推演**多头走强剧本**（需满足怎样的放量与站稳条件）与**空头走弱剧本**（出现何种缩量跌破或长上影信号需警惕）。
+4. **精准分批买卖、仓位节奏与硬止损卡**：
+   - **低吸买点**：回踩 **XX.XX元**（<=当前价的下方支撑）附近缩量企稳分批低吸（建议试仓/加仓节奏）；
+   - **突破追击**：放量（大于5均量）收盘站稳 **XX.XX元**（>当前价的上方压力）右侧确认加仓；
+   - **硬止损防线**：有效跌破 **XX.XX元**（<=当前价的下方核心支撑/决策线）无条件止损离场，不抱幻想；
+   - **阶段目标**：第一目标看 **XX.XX元**，放量突破后再看 **XX.XX元**。"""
 
 def _build_analyze_context(req: "AnalyzeReq") -> tuple:
     data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
@@ -1289,12 +1294,12 @@ def _build_analyze_context(req: "AnalyzeReq") -> tuple:
 
 近{data['bars_count']}{unit_name}前复权CSV：
 {data['ohlcv_csv']}
-用户关注点：{req.question if req.question else '给出真假突破定性、买卖触发位与硬止损'}
+用户关注点：{req.question if req.question else '给出真假突破深度定性、多空剧本推演、分批买卖触发位与硬止损'}
 
 {LEAN_CORE_PROMPT_SPEC}"""
 
     messages = [
-        {"role": "system", "content": "你是A股实战派量价操盘手。所有价格严格以前复权为准。页面已自动展示所有指标与台阶线表格，你只输出300-380字核心研判与交易参考卡，不写表格、不写客套话、不重复罗列已知数据。严禁把高于当前价的台阶写成支撑。"},
+        {"role": "system", "content": "你是A股实战派量价操盘手。所有价格严格以前复权为准。页面已自动展示所有指标与台阶线表格，你只输出550-750字深度盘面推演与实战交易参考卡，不写表格、不写客套话、不重复罗列已知数据。严禁把高于当前价的台阶写成支撑。"},
         {"role": "user", "content": init_prompt}
     ]
     return data, init_prompt, messages
@@ -1318,7 +1323,7 @@ def analyze_stock(req: AnalyzeReq):
     pct_info = data["pct_info"]
     core_obs = data["core_obs"]
 
-    result_text = call_llm(messages, max_tokens=550)
+    result_text = call_llm(messages, max_tokens=1100)
     elapsed = round(time.time() - t0, 1)
 
     return {
@@ -1373,7 +1378,7 @@ def analyze_stock_stream(req: AnalyzeReq):
 
         full_chunks = []
         try:
-            for token in stream_llm(messages, max_tokens=550):
+            for token in stream_llm(messages, max_tokens=1100):
                 full_chunks.append(token)
                 yield f"data: {json.dumps({'type': 'delta', 'content': token}, ensure_ascii=False)}\n\n"
         except Exception as exc:
@@ -1431,20 +1436,20 @@ def chat_followup(req: ChatReq):
         latest_snippet = (
             f"\n\n【最新前复权状态 ({fresh_data['display_title']}，{lb['trade_date']} 收 {lb['close']}元)】\n"
             f"{pct_info['prompt_block']} ｜ {core_obs['prompt_text']}\n"
-            f"【追问铁律】页面已展示台阶线与指标表格，**不要**输出任何表格，**不要**重复罗列指标，只用 200 字以内的大白话直接回答用户问题，并在末尾给出一句话买卖触发位与硬止损位（低于当前价才是支撑，高于当前价才是压力）。"
+            f"【追问铁律】页面已展示台阶线与指标表格，**不要**输出任何表格，**不要**重复罗列指标，用 250–350 字实战大白话直接剖析用户问题，并给出具体的分批买卖触发位与硬止损位（低于当前价才是支撑，高于当前价才是压力）。"
         )
     except Exception:
-        latest_snippet = "\n\n（全前复权推演：不写表格，直接200字内大白话回答并给出买卖与止损价位）"
+        latest_snippet = "\n\n（全前复权推演：不写表格，直接250-350字大白话回答并给出买卖与止损价位）"
 
     patched_messages = [dict(m) for m in req.messages]
     if patched_messages and patched_messages[-1]["role"] == "user":
         patched_messages[-1]["content"] += latest_snippet
 
     full_messages = [
-        {"role": "system", "content": "你是A股实战派操盘手。所有价格严格以前复权为准。低于当前价才是支撑，高于当前价只能叫压力。追问回答控制在200字以内，不画表格、不重复罗列状态栏数据，直接给结论与买卖止损价。"}
+        {"role": "system", "content": "你是A股实战派操盘手。所有价格严格以前复权为准。低于当前价才是支撑，高于当前价只能叫压力。追问回答控制在250-350字，不画表格、不重复罗列状态栏数据，直接给出深度推演与买卖止损价。"}
     ] + patched_messages
 
-    reply = call_llm(full_messages, max_tokens=450)
+    reply = call_llm(full_messages, max_tokens=700)
     elapsed = round(time.time() - t0, 1)
     return {
         "reply": reply,
@@ -1517,8 +1522,12 @@ def index_page():
   .msg-header { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; padding-bottom: 6px; border-bottom: 1px dashed #334155; }
   .msg-role { font-size: 0.82rem; color: #94a3b8; font-weight: bold; }
 
-  /* Python 直算量化表格样式 */
-  .py-quant-card { background: #0f172a; border: 1px solid #334155; border-left: 3px solid #10b981; border-radius: 8px; padding: 10px 12px; margin-bottom: 12px; overflow-x: auto; }
+  /* 核心研判与交易参考卡（置于实战研判第一段） */
+  .simple-panel { padding: 11px 13px; background: #162032; border: 1px solid #1e3a8a; border-left: 3px solid #38bdf8; border-radius: 8px; margin-bottom: 12px; }
+  .simple-panel-title { font-size: 0.9rem; color: #38bdf8; font-weight: bold; margin-bottom: 7px; padding-bottom: 5px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
+
+  /* Python 直算量化表格样式（置于实战研判第二段） */
+  .py-quant-card { background: #0f172a; border: 1px solid #334155; border-left: 3px solid #10b981; border-radius: 8px; padding: 10px 12px; margin-bottom: 4px; overflow-x: auto; }
   .py-quant-title { font-size: 0.88rem; color: #34d399; font-weight: bold; margin-bottom: 8px; }
   .py-sub-title { font-size: 0.84rem; color: #93c5fd; font-weight: bold; margin: 10px 0 6px; }
   .q-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; margin-bottom: 4px; }
@@ -1537,14 +1546,12 @@ def index_page():
   .q-trig { margin-top: 6px; padding: 6px 8px; background: rgba(245, 158, 11, 0.14); border: 1px solid #d97706; border-radius: 6px; color: #fcd34d; font-size: 0.81rem; }
   .q-trig-muted { margin-top: 6px; padding: 5px 8px; background: #1e293b; border-radius: 6px; color: #94a3b8; font-size: 0.8rem; }
 
-  .simple-panel { padding: 10px 12px; background: #162032; border: 1px solid #1e3a8a; border-left: 3px solid #38bdf8; border-radius: 8px; }
-  .simple-panel-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; padding-bottom: 4px; border-bottom: 1px solid #1e293b; display: flex; justify-content: space-between; align-items: center; }
   .msg-body h2, .msg-body h3, .msg-body h4 { color: #7dd3fc; margin: 9px 0 4px; font-size: 1.0rem; border-bottom: 1px solid #334155; padding-bottom: 2px; }
   .msg-body h2:first-child, .msg-body h3:first-child { margin-top: 2px; }
   .msg-body p { margin: 4px 0; }
   .msg-body strong { color: #fbbf44; }
-  .msg-body ul, .msg-body ol { padding-left: 18px; margin: 3px 0; }
-  .msg-body li { margin-bottom: 4px; }
+  .msg-body ul, .msg-body ol { padding-left: 18px; margin: 4px 0; }
+  .msg-body li { margin-bottom: 6px; line-height: 1.58; }
   #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 100; box-shadow: 0 -4px 12px rgba(0,0,0,0.4); }
   #chat-inner { max-width: 940px; margin: 0 auto; display: grid; grid-template-columns: 1fr 104px; gap: 8px; }
 
@@ -1560,7 +1567,7 @@ def index_page():
 </head>
 <body>
   <h1>
-    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡腾讯直连极速版 v7.1.1</small></span>
+    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡充实实战版 v7.2</small></span>
   </h1>
   <div class="card">
     <div class="control-grid">
@@ -1671,12 +1678,12 @@ def index_page():
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
       <span id="progress-stage">⚡ 腾讯前复权直连 + Python 毫秒级算表...</span>
-      <span id="progress-timer">已耗时 0.0s / 预计 ~1.8s</span>
+      <span id="progress-timer">已耗时 0.0s / 预计 ~2.5s</span>
     </div>
     <div class="progress-track">
       <div id="progress-fill" class="progress-fill"></div>
     </div>
-    <div class="progress-sub" id="progress-sub">非交易时段自动跳过实时接口，首屏表格秒出，随后流式推送核心交易卡...</div>
+    <div class="progress-sub" id="progress-sub">核心研判与交易参考卡置顶流式生成，下方同步附带量化对照矩阵...</div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -1963,12 +1970,12 @@ function startTimer(isFollowup = false) {
 
     if (numSec <= 0.6) {
       pStage.innerText = '⚡ 阶段 1/2：腾讯前复权直连 + Python 毫秒级直算指标表格...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~1.8s`;
-      pFill.style.width = Math.min(60, 25 + numSec * 55) + '%';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~2.5s`;
+      pFill.style.width = Math.min(55, 25 + numSec * 50) + '%';
     } else {
-      pStage.innerText = '🧠 阶段 2/2：大模型极简核心研判与交易参考卡流式生成中...';
-      pTimer.innerText = `已耗时 ${sec}s / 预计 ~2.0s`;
-      pFill.style.width = Math.min(96, 60 + (numSec - 0.6) * 18) + '%';
+      pStage.innerText = '🧠 阶段 2/2：充实实战版核心研判与交易参考卡流式生成中...';
+      pTimer.innerText = `已耗时 ${sec}s / 预计 ~2.8s`;
+      pFill.style.width = Math.min(96, 55 + (numSec - 0.6) * 14) + '%';
     }
   }, 150);
 }
@@ -2175,6 +2182,7 @@ function exportMarkdown() {
   a.click();
 }
 
+// 核心研判与交易参考卡放在实战研判第一段，量化表格紧随其后作为第二段
 function createStreamingAssistantCard(quantTablesHtml) {
   const stream = document.getElementById('chat-stream');
   const div = document.createElement('div');
@@ -2184,11 +2192,11 @@ function createStreamingAssistantCard(quantTablesHtml) {
       <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（全前复权）</span>
       <span class="stream-badge" style="font-size:0.76rem;color:#38bdf8;">⚡ 流式推演中...</span>
     </div>
-    ${quantTablesHtml || ''}
     <div class="simple-panel">
       <div class="simple-panel-title"><span>🎯 核心研判与交易参考卡</span></div>
       <div class="msg-body stream-target"></div>
     </div>
+    ${quantTablesHtml || ''}
   `;
   stream.appendChild(div);
   return div;
@@ -2207,11 +2215,11 @@ function appendMessage(role, rawText, autoScroll = true, footerNote = "", quantT
       <div class="msg-header">
         <span class="msg-role">🤖 实战研判 · ${currentDisplayTitle || currentSymbol}（全前复权）</span>
       </div>
-      ${quantTablesHtml || ''}
       <div class="simple-panel">
         <div class="simple-panel-title"><span>🎯 核心研判与交易参考卡</span></div>
         <div class="msg-body">${renderCompactMarkdown(rawText)}</div>
       </div>
+      ${quantTablesHtml || ''}
       ${noteHtml}
     `;
   }
