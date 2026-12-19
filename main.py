@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.6")
+app = FastAPI(title="A股研判终端", version="7.6.7")
 
 app.add_middleware(
     CORSMiddleware,
@@ -66,7 +66,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.6",
+        "version": "7.6.7",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -988,7 +988,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v766")
+    base_key = (ts_code, freq, "v767")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1061,7 +1061,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v766")
+    cache_key = (ts_code, days, freq, anchor.strip(), "v767")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1233,7 +1233,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6.6</title>
+<title>A股研判终端 v7.6.7</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1246,7 +1246,12 @@ def index_page():
   button:disabled { background: #475569; opacity: 0.75; }
   .btn-sec { background: #334155; font-weight: normal; font-size: 0.84rem; min-height: 36px; width: auto; }
   .status-wrap { display: none; margin-bottom: 10px; }
-  .meta { font-size: 0.8rem; color: #94a3b8; display: flex; justify-content: space-between; align-items: center; padding-bottom: 6px; border-bottom: 1px solid #334155; }
+  .meta { font-size: 0.88rem; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #334155; flex-wrap: wrap; }
+  #meta-text { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }
+  .m-title { color: #f8fafc; font-size: 1.02rem; font-weight: 700; }
+  .m-price { color: #fbbf24; font-size: 0.98rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.4); padding: 1px 7px; border-radius: 5px; }
+  .m-zt { color: #fca5a5; font-weight: 700; background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.45); padding: 1px 7px; border-radius: 5px; font-size: 0.84rem; }
+  .m-dim { color: #94a3b8; font-size: 0.8rem; }
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
   .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
 
@@ -1309,7 +1314,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.6 东财前端直连版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.7 东财前端直连版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1585,7 +1590,11 @@ async function startAnalysis() {
         if (p.type === 'meta') {
           meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentDays = days; currentAnchor = anchor;
           document.getElementById('status-wrap').style.display = 'block';
-          document.getElementById('meta-text').innerText = `${p.display_title} ｜ ${p.data_source} ｜ ${p.latest_date} 现价/收盘 ${Number(p.latest_close).toFixed(2)}元 ｜ ${p.zt_zb_summary || ''} ｜ 算表 ${p.data_elapsed_sec}s`;
+          document.getElementById('meta-text').innerHTML =
+            `<span class="m-title">${p.display_title}</span>` +
+            `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
+            (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
+            `<span class="m-dim">${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
           document.getElementById('pct-ruler').innerText = p.pct_banner;
           document.getElementById('core-ruler').innerText = p.core_banner;
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
@@ -1653,4 +1662,3 @@ async function sendFollowup() {
 </script>
 </body>
 </html>"""
-
