@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.3-fast")
+app = FastAPI(title="A股研判终端", version="7.7.4-fast")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,10 +68,10 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.3-fast",
+        "version": "7.7.4-fast",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
-        "thinking_disabled": True,
+        "thinking_mode": "low" if "glm-5.3" in LLM_MODEL else "disabled",
         "trading_time": is_cn_trading_time()
     }
 
@@ -1183,7 +1183,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v773")
+    base_key = (ts_code, freq, "v774")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1257,7 +1257,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v773")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v774")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1301,14 +1301,18 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     return res
 
 def _build_llm_payload(model_name: str, messages: List[Dict[str, str]], max_tokens: int, stream: bool = False) -> Dict[str, Any]:
-    return {
+    payload: Dict[str, Any] = {
         "model": model_name,
         "messages": messages,
         "temperature": 0.15,
         "max_tokens": max_tokens,
         "stream": stream,
-        "thinking": {"type": "disabled"},
     }
+    if "glm-5.3" in model_name:
+        payload["thinking"] = {"type": "enabled", "effort": "low"}
+    else:
+        payload["thinking"] = {"type": "disabled"}
+    return payload
 
 def _candidate_models() -> List[str]:
     models = [LLM_MODEL]
@@ -1319,7 +1323,7 @@ def _candidate_models() -> List[str]:
 def _is_overload_error(status_code: int, text: str) -> bool:
     return status_code in (429, 502, 503, 504) or ("1305" in text)
 
-def call_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> str:
+def call_llm(messages: List[Dict[str, str]], max_tokens: int = 1200) -> str:
     if not LLM_API_KEY:
         raise HTTPException(status_code=500, detail="未配置 LLM_API_KEY / ZHIPU_API_KEY")
     last_err = ""
@@ -1329,7 +1333,7 @@ def call_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> str:
             resp = HTTP_SESSION.post(
                 LLM_BASE_URL,
                 headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                json=payload, timeout=25
+                json=payload, timeout=30
             )
             if resp.status_code == 200:
                 return resp.json()["choices"][0]["message"]["content"]
@@ -1341,7 +1345,7 @@ def call_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> str:
             continue
     raise HTTPException(status_code=502, detail=f"大模型 API 调用失败: {last_err}")
 
-def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generator[Dict[str, Any], None, None]:
+def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 1200) -> Generator[Dict[str, Any], None, None]:
     if not LLM_API_KEY:
         raise HTTPException(status_code=500, detail="未配置 LLM_API_KEY / ZHIPU_API_KEY")
     last_err = ""
@@ -1351,7 +1355,7 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generat
             with HTTP_SESSION.post(
                 LLM_BASE_URL,
                 headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                json=payload, timeout=25, stream=True
+                json=payload, timeout=30, stream=True
             ) as resp:
                 if resp.status_code != 200:
                     last_err = f"[{m_name} HTTP {resp.status_code}] {resp.text[:200]}"
@@ -1453,7 +1457,7 @@ def analyze_stock_stream(req: AnalyzeReq):
         llm_t0 = time.time()
         ttft_sec = None
         try:
-            for chunk in stream_llm(msgs, max_tokens=700):
+            for chunk in stream_llm(msgs, max_tokens=1200):
                 if ttft_sec is None:
                     ttft_sec = round(time.time() - llm_t0, 2)
                 used_model = chunk["model"]
@@ -1476,7 +1480,7 @@ def analyze_stock(req: AnalyzeReq):
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     data, init_prompt, msgs = _build_ctx(req)
     lb = data["latest_bar"]
-    ans = call_llm(msgs, max_tokens=700)
+    ans = call_llm(msgs, max_tokens=1200)
     return {
         "symbol": data["symbol"], "display_title": data["display_title"], "freq": req.freq,
         "mode": data["mode"], "mode_label": data["mode_label"], "leader": data["leader"],
@@ -1508,7 +1512,7 @@ def chat_followup(req: ChatReq):
         em_part = f"，东方财富主力资金:{req.em_ff_summary}" if req.em_ff_summary else ""
         deg_part = "，⚠️已触发龙头掉队熔断" if d["leader"]["degraded"] else ""
         trimmed[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
-    reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + trimmed, max_tokens=450)
+    reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + trimmed, max_tokens=800)
     return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "quant_tables_html": d["quant_tables_html"]}
 
 @app.get("/", response_class=HTMLResponse)
@@ -1518,7 +1522,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.3</title>
+<title>A股研判终端 v7.7.4</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1602,7 +1606,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.3 · glm-5.3-flash极速版·已关思考</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.4 · glm-5.3-flash极速版·low思考</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
