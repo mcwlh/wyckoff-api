@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="8.0.0")
+app = FastAPI(title="A股研判终端", version="9.1.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -72,7 +72,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.4.0",
+        "version": "9.1.0",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -1060,7 +1060,8 @@ def analyze_four_core_modules(df: pd.DataFrame, freq: str = "d") -> Dict[str, An
     d = df.tail(min(n, 180 if freq == "d" else 100)).reset_index(drop=True)
     last = d.iloc[-1]
     close = float(last["close"]); high = float(last["high"]); low = float(last["low"])
-    vol = float(last.get("vol", 0) or 0)
+    vol_raw = pd.to_numeric(last.get("vol", 0), errors="coerce")
+    vol = float(vol_raw) if pd.notna(vol_raw) else 0.0
     vma5 = float(d["vol"].tail(5).mean()) if float(d["vol"].tail(5).mean()) > 0 else 0
     vratio = vol / vma5 if vma5 else 0
     body = abs(float(last["close"])-float(last["open"])) / max(abs(float(last["open"])), 1e-9)
@@ -1137,11 +1138,30 @@ def analyze_four_core_modules(df: pd.DataFrame, freq: str = "d") -> Dict[str, An
     elif p20<0 and obv_slope<0: obv_signal="价格与OBV同步下行：量能确认偏空"
     obv_detail=f"20根窗口价格变化{p20:+.2f}元，OBV变化{obv_slope:+.2f}万股；OBV10均线={float(d['obv_ma10'].iloc[-1]):.2f}（若字段可用）" if "obv_ma10" in d and pd.notna(d["obv_ma10"].iloc[-1]) else f"20根窗口价格变化{p20:+.2f}元，OBV变化{obv_slope:+.2f}万股"
 
-    rows=[("威科夫量价",wyckoff,wyckoff_detail),("道氏结构",dow,dow_detail),("波浪定量 / 斐波那契",wave,fib),("OBV能量潮",obv_signal,obv_detail)]
-    html='<div class="py-quant-card"><div class="py-quant-title">🧭 四大核心分析模块（独立计算 · 规则信号非预测）</div><table class="q-table"><thead><tr><th>模块</th><th>当前判读</th><th>定量依据 / 关键参考</th></tr></thead><tbody>'
+    # Cross-check layer: score direction only when independent modules agree; disagreements remain explicitly neutral.
+    scores = {
+        "wyckoff": 1 if any(k in wyckoff for k in ("需求占优", "候选SOS", "Spring/测试供给")) else (-1 if any(k in wyckoff for k in ("供给占优", "供给压制", "派发")) else 0),
+        "dow": 1 if "上升结构" in dow or "有效站稳" in dow else (-1 if "下降结构" in dow or "结构转弱" in dow else 0),
+        "wave": 1 if "上行" in wave or "上升波段" in wave else (-1 if "下行" in wave else 0),
+        "obv": 1 if "同步上行" in obv_signal or "量能确认偏多" in obv_signal else (-1 if "同步下行" in obv_signal or "量能确认偏空" in obv_signal else 0)
+    }
+    total_score = sum(scores.values())
+    valid_count = sum(1 for v in scores.values() if v != 0)
+    if valid_count < 2 or abs(total_score) <= 1:
+        consensus = "多模块方向未形成有效共识：当前以观察为主，避免单一指标定方向"
+        stance = "中性 / 等待确认"
+    elif total_score >= 2:
+        consensus = f"四模块交叉验证偏多（方向分 {total_score:+d}/4）：关注结构突破后的量价跟随与回踩确认"
+        stance = "偏多观察"
+    else:
+        consensus = f"四模块交叉验证偏空（方向分 {total_score:+d}/4）：关注结构支撑失守及反弹量能是否不足"
+        stance = "偏空观察"
+    core_summary = f"【9.1四模块综合】{stance}。{consensus}。威科夫/道氏/波浪/OBV方向分={scores['wyckoff']}/{scores['dow']}/{scores['wave']}/{scores['obv']}；这是规则化辅助研判，不是价格预测。"
+    rows=[("威科夫量价",wyckoff,wyckoff_detail),("道氏结构",dow,dow_detail),("波浪定量 / 斐波那契",wave,fib),("OBV能量潮",obv_signal,obv_detail),("四模块交叉验证",stance,consensus)]
+    html='<div class="py-quant-card"><div class="py-quant-title">🧭 9.1 四大主分析模块（量价/结构/波浪/资金交叉验证）</div><table class="q-table"><thead><tr><th>模块</th><th>当前判读</th><th>定量依据 / 关键参考</th></tr></thead><tbody>'
     html+=''.join(f'<tr><td><b>{a}</b></td><td>{b}</td><td style="font-size:.78rem">{c}</td></tr>' for a,b,c in rows)
     html+='</tbody></table><div class="q-trig-muted">说明：波浪计数与威科夫事件属于规则启发式识别；关键位需用后续收盘、成交量和更高周期验证，不构成投资建议。</div></div>'
-    return {"wyckoff":wyckoff+"；"+wyckoff_detail,"dow":dow+"；"+dow_detail,"wave_fib":wave+"；"+fib,"obv":obv_signal+"；"+obv_detail,"html":html}
+    return {"wyckoff":wyckoff+"；"+wyckoff_detail,"dow":dow+"；"+dow_detail,"wave_fib":wave+"；"+fib,"obv":obv_signal+"；"+obv_detail,"summary":core_summary,"html":html}
 
 
 def build_deep_quant_signals(
@@ -1545,7 +1565,7 @@ FREQ_LABELS = {
 }
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v800")
+    base_key = (ts_code, freq, "v9.110")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1686,7 +1706,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, "v800")
+    cache_key = (ts_code, days, freq, clean_anchor, "v9.110")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -1719,9 +1739,9 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     )
 
     idx_bench = idx_future.result() if idx_future is not None else {"ok": False, "desc": "分钟级分时结构无需大盘对照"}
-    deep_signals_block = build_deep_quant_signals(df, pct_info, core_obs, idx_bench, dow_wave)
+    # 9.1：四大模块成为主分析体系，不再把旧版重复的OBV/道氏/波浪提示叠加在主结论中。
     core_modules = analyze_four_core_modules(df, freq=freq)
-    deep_signals_block += "\n\n【四大核心模块独立结论】\n" + "\n".join(["• 威科夫："+core_modules["wyckoff"], "• 道氏："+core_modules["dow"], "• 波浪/Fib："+core_modules["wave_fib"], "• OBV："+core_modules["obv"]])
+    deep_signals_block = core_modules.get("summary", "四大模块样本不足，暂不形成综合结论")
     light_insights = build_lightweight_market_insights(df)
 
     # 补充道氏与波浪简报到顶部状态条
@@ -2137,7 +2157,7 @@ def index_page():
 </head>
 <body>
   <h1>
-    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡四大核心分析版 v9.0</small></span>
+    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡四大核心分析版 v9.1.0</small></span>
   </h1>
   <div class="card">
     <div class="control-grid">
