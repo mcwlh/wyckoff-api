@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.2-fast")
+app = FastAPI(title="A股研判终端", version="7.7.3-fast")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,9 +68,10 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.2-fast",
+        "version": "7.7.3-fast",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
+        "thinking_disabled": True,
         "trading_time": is_cn_trading_time()
     }
 
@@ -1182,7 +1183,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v772")
+    base_key = (ts_code, freq, "v773")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1257,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v772")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v773")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1300,16 +1301,14 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     return res
 
 def _build_llm_payload(model_name: str, messages: List[Dict[str, str]], max_tokens: int, stream: bool = False) -> Dict[str, Any]:
-    payload: Dict[str, Any] = {
+    return {
         "model": model_name,
         "messages": messages,
         "temperature": 0.15,
         "max_tokens": max_tokens,
         "stream": stream,
+        "thinking": {"type": "disabled"},
     }
-    if "glm-4.5" in model_name or "glm-4.7" in model_name:
-        payload["thinking"] = {"type": "disabled"}
-    return payload
 
 def _candidate_models() -> List[str]:
     models = [LLM_MODEL]
@@ -1334,11 +1333,11 @@ def call_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> str:
             )
             if resp.status_code == 200:
                 return resp.json()["choices"][0]["message"]["content"]
-            last_err = resp.text
+            last_err = f"[{m_name} HTTP {resp.status_code}] {resp.text[:200]}"
             if _is_overload_error(resp.status_code, resp.text):
                 continue
         except Exception as e:
-            last_err = str(e)
+            last_err = f"[{m_name}] {str(e)}"
             continue
     raise HTTPException(status_code=502, detail=f"大模型 API 调用失败: {last_err}")
 
@@ -1355,7 +1354,7 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generat
                 json=payload, timeout=25, stream=True
             ) as resp:
                 if resp.status_code != 200:
-                    last_err = resp.text
+                    last_err = f"[{m_name} HTTP {resp.status_code}] {resp.text[:200]}"
                     continue
                 yielded = False
                 for raw_line in resp.iter_lines(decode_unicode=True):
@@ -1373,8 +1372,9 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generat
                         continue
                 if yielded:
                     return
+                last_err = f"[{m_name}] 返回流为空(未生成正文)"
         except Exception as e:
-            last_err = str(e)
+            last_err = f"[{m_name}] {str(e)}"
             continue
     raise HTTPException(status_code=502, detail=f"流式调用失败: {last_err}")
 
@@ -1460,8 +1460,9 @@ def analyze_stock_stream(req: AnalyzeReq):
                 tok = chunk["content"]
                 full.append(tok)
                 yield f"data: {json.dumps({'type':'delta','content':tok}, ensure_ascii=False)}\n\n"
-        except Exception:
-            fallback_msg = "⚠️ 上游模型当前拥塞或超时，已自动保留下方全部量化证据卡、回溯验证与熔断横幅；请稍后重试或直接追问。"
+        except Exception as e:
+            err_detail = getattr(e, "detail", str(e))
+            fallback_msg = f"⚠️ 模型调用异常（{str(err_detail)[:180]}），已自动保留下方全部量化证据卡、回溯验证与熔断横幅；请稍后重试或直接追问。"
             yield f"data: {json.dumps({'type':'delta','content':fallback_msg}, ensure_ascii=False)}\n\n"
             yield f"data: {json.dumps({'type':'done','analysis':fallback_msg,'degraded_llm':True,'model':used_model,'ttft_sec':ttft_sec,'elapsed_sec':round(time.time()-t0,1)}, ensure_ascii=False)}\n\n"
             return
@@ -1517,7 +1518,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.2</title>
+<title>A股研判终端 v7.7.3</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1601,7 +1602,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.2 · glm-4-flash极速版·回溯索引已修复</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.3 · glm-5.3-flash极速版·已关思考</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
