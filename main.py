@@ -28,7 +28,7 @@ TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "") or ZHIPU_API_KEY
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
-LLM_MODEL = os.getenv("LLM_MODEL", "glm-4.5-flash")
+LLM_MODEL = os.getenv("LLM_MODEL", "glm-4-flash")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 HTTP_SESSION = requests.Session()
