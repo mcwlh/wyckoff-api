@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.1")
+app = FastAPI(title="A股研判终端", version="7.6.2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,7 +67,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.1",
+        "version": "7.6.2",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -154,7 +154,7 @@ def _build_ff_result(rows: List[Dict[str, Any]], source_name: str) -> Dict[str, 
     }
 
 def fetch_fund_flow(ts_code: str) -> Dict[str, Any]:
-    """多源拉取主力资金净流入（东方财富push2his -> push2 -> Tushare moneyflow），带错误日志与可见原因"""
+    """拉取主力资金净流入：新浪财经MoneyFlow(主力净额) -> Tushare moneyflow兜底，已移除东方财富"""
     now_ts = time.time()
     if ts_code in FUND_FLOW_CACHE:
         c_ts, c_data = FUND_FLOW_CACHE[ts_code]
@@ -162,50 +162,57 @@ def fetch_fund_flow(ts_code: str) -> Dict[str, Any]:
             return c_data
 
     code_num, suffix = ts_code.split(".")
-    secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-        "Referer": f"https://data.eastmoney.com/zjlx/{code_num}.html"
-    }
+    sina_symbol = f"{suffix.lower()}{code_num}"
     errors: List[str] = []
 
-    # 源 1 & 2：东方财富 push2his / push2
-    em_urls = [
-        ("东方财富push2his", "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"),
-        ("东方财富push2", "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"),
-    ]
-    for src_name, url in em_urls:
-        try:
-            params = {
-                "lmt": "25",
-                "klt": "101",
-                "secid": secid,
-                "fields1": "f1,f2,f3,f7",
-                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63"
-            }
-            resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=5.0)
-            if resp.status_code != 200:
-                raise RuntimeError(f"HTTP {resp.status_code}")
-            klines = ((resp.json().get("data") or {}).get("klines")) or []
+    # 源 1：新浪财经历史资金流向接口
+    try:
+        url = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_qsfx_lscjfb"
+        params = {
+            "page": "1",
+            "num": "25",
+            "sort": "opendate",
+            "asc": "0",
+            "daima": sina_symbol
+        }
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+            "Referer": f"https://vip.stock.finance.sina.com.cn/moneyflow/"
+        }
+        resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=6.0)
+        if resp.status_code != 200:
+            raise RuntimeError(f"HTTP {resp.status_code}")
+        data_list = resp.json()
+        if isinstance(data_list, list) and data_list:
             rows = []
-            for item in klines:
-                parts = item.split(",")
-                if len(parts) >= 2:
-                    net_yuan = float(parts[1])
-                    net_pct = float(parts[6]) if len(parts) >= 7 else 0.0
-                    rows.append({"date": parts[0], "net_yi": net_yuan / 1e8, "pct": net_pct})
+            for item in data_list:
+                dt_str = str(item.get("opendate") or "").strip()
+                if not dt_str:
+                    continue
+                # r0_net 为新浪主力净流入（单位：元）
+                r0_net = float(item.get("r0_net") or 0.0)
+                # changeratio 为小数形式涨跌幅（如 0.025 -> 2.5%）
+                chg_ratio = float(item.get("changeratio") or 0.0) * 100.0
+                rows.append({
+                    "date": dt_str,
+                    "net_yi": r0_net / 1e8,
+                    "pct": chg_ratio
+                })
             if rows:
-                res = _build_ff_result(rows, src_name)
+                rows.sort(key=lambda x: x["date"])
+                res = _build_ff_result(rows, "新浪财经主力资金")
                 FUND_FLOW_CACHE[ts_code] = (now_ts, res)
                 return res
             else:
-                errors.append(f"{src_name}: 返回空数据")
-        except Exception as e:
-            msg = f"{src_name}: {type(e).__name__}({str(e)[:60]})"
-            errors.append(msg)
-            print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
+                errors.append("新浪财经: 字段解析为空")
+        else:
+            errors.append("新浪财经: 返回空列表")
+    except Exception as e:
+        msg = f"新浪财经: {type(e).__name__}({str(e)[:80]})"
+        errors.append(msg)
+        print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
 
-    # 源 3：Tushare moneyflow（如果配置了 TUSHARE_TOKEN）
+    # 源 2：Tushare moneyflow 兜底（若配置了 TUSHARE_TOKEN 且有积分）
     if TUSHARE_TOKEN:
         try:
             end_dt = get_beijing_now()
@@ -230,7 +237,6 @@ def fetch_fund_flow(ts_code: str) -> Dict[str, Any]:
                 df_mf = pd.DataFrame(items, columns=fields).sort_values("trade_date")
                 rows = []
                 for _, r in df_mf.iterrows():
-                    # 主力 = 超大单 + 大单（单位：万元 -> 除以 10000 转亿元）
                     net_wan = (
                         float(r["buy_elg_amount"] or 0) - float(r["sell_elg_amount"] or 0) +
                         float(r["buy_lg_amount"] or 0) - float(r["sell_lg_amount"] or 0)
@@ -247,7 +253,7 @@ def fetch_fund_flow(ts_code: str) -> Dict[str, Any]:
                 errors.append(msg)
                 print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
         except Exception as e:
-            msg = f"Tushare: {type(e).__name__}({str(e)[:60]})"
+            msg = f"Tushare: {type(e).__name__}({str(e)[:80]})"
             errors.append(msg)
             print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
 
@@ -1053,7 +1059,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     if fund_flow.get("ok"):
         ff_html = f"""
         <div class="py-quant-card" style="border-color:#0ea5e9;">
-          <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金净流入（{fund_flow.get('source','东方财富同源')} · 截止 {fund_flow['latest_date']}）</div>
+          <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金净流入（{fund_flow.get('source','新浪财经')} · 截止 {fund_flow['latest_date']}）</div>
           <div class="ff-grid">
             <div class="ff-box"><div class="ff-lbl">当日净额 ({fund_flow['latest_pct']:+.2f}%)</div><b style="color:{_ff_col(fund_flow['latest_yi'])};">{fund_flow['latest_yi']:+.2f}亿</b></div>
             <div class="ff-box"><div class="ff-lbl">近 5 日累计</div><b style="color:{_ff_col(fund_flow['sum_5'])};">{fund_flow['sum_5']:+.2f}亿</b></div>
@@ -1138,7 +1144,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v761")
+    base_key = (ts_code, freq, "v762")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1211,7 +1217,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v761")
+    cache_key = (ts_code, days, freq, anchor.strip(), "v762")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1379,7 +1385,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6.1</title>
+<title>A股研判终端 v7.6.2</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1455,7 +1461,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.1 多源主力资金版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.2 新浪主力资金版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
