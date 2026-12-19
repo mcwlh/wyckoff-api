@@ -874,7 +874,6 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
         for c in syn["conflicts"]
     ]) if syn["conflicts"] else "<div style='color:#34d399;font-size:0.82rem;'>✅ 当前各维度方向基本一致，未触发显著冲突扣分。</div>"
 
-    # 占位卡片：由前端浏览器本地 IP 通过 JSONP 二次直连东方财富填充
     em_ff_placeholder = """
     <div id="em-ff-card" class="py-quant-card" style="border-color:#0ea5e9;">
       <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金流向（浏览器直连东方财富 · 正在获取...）</div>
@@ -1284,6 +1283,20 @@ def index_page():
       <input id="anchor" type="text" placeholder="可选覆盖波谷低价: 20260409 或 低价">
       <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看回踩还是破位？）">
     </div>
+    <div id="hist-bar" style="margin-top:8px;display:none;align-items:center;gap:6px;flex-wrap:wrap;">
+      <span style="font-size:0.78rem;color:#94a3b8;">🕒 最近查询：</span>
+      <div id="hist-list" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
+      <button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="clearHist()">清空记录</button>
+    </div>
+    <div id="progress-wrap" style="display:none;margin-top:8px;">
+      <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:#94a3b8;margin-bottom:4px;">
+        <span id="progress-label">准备中...</span>
+        <span id="progress-timer">0.0s</span>
+      </div>
+      <div style="height:6px;background:#0f172a;border-radius:4px;overflow:hidden;">
+        <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
+      </div>
+    </div>
   </div>
 
   <div id="status-wrap" class="status-wrap">
@@ -1306,11 +1319,70 @@ def index_page():
 
 <script>
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
+let progTimer = null, progStart = 0;
 
 window.addEventListener('scroll', () => {
   const bt = document.getElementById('back-top-btn');
   if (bt) bt.classList.toggle('show', window.scrollY > 200);
 }, {passive: true});
+
+function startProgress(label, initPct = 15) {
+  stopProgress();
+  progStart = performance.now();
+  const wrap = document.getElementById('progress-wrap');
+  const fill = document.getElementById('progress-fill');
+  const lbl = document.getElementById('progress-label');
+  const tmr = document.getElementById('progress-timer');
+  wrap.style.display = 'block';
+  fill.style.width = initPct + '%';
+  lbl.innerText = label;
+  tmr.innerText = '0.0s';
+  progTimer = setInterval(() => {
+    tmr.innerText = ((performance.now() - progStart) / 1000).toFixed(1) + 's';
+  }, 100);
+}
+
+function updateProgress(pct, label) {
+  document.getElementById('progress-fill').style.width = pct + '%';
+  if (label) document.getElementById('progress-label').innerText = label;
+}
+
+function stopProgress(hide = true) {
+  if (progTimer) { clearInterval(progTimer); progTimer = null; }
+  if (hide) document.getElementById('progress-wrap').style.display = 'none';
+}
+
+const HIST_KEY = 'wyckoff_hist_v1';
+function loadHist() {
+  try { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { return []; }
+}
+function saveHist(symbol, displayTitle, timeframe, anchor) {
+  let list = loadHist().filter(x => !(x.symbol === symbol && x.timeframe === timeframe));
+  list.unshift({ symbol, title: displayTitle || symbol, timeframe, anchor: anchor || '' });
+  if (list.length > 50) list = list.slice(0, 50);
+  localStorage.setItem(HIST_KEY, JSON.stringify(list));
+  renderHist();
+}
+function clearHist() {
+  localStorage.removeItem(HIST_KEY);
+  renderHist();
+}
+function renderHist() {
+  const bar = document.getElementById('hist-bar');
+  const box = document.getElementById('hist-list');
+  const list = loadHist();
+  if (!list.length) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  box.innerHTML = list.map(item =>
+    `<button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}')">${item.title}</button>`
+  ).join('');
+}
+function quickRun(sym, tf, anc) {
+  document.getElementById('symbol').value = sym;
+  document.getElementById('timeframe').value = tf;
+  document.getElementById('anchor').value = anc || '';
+  startAnalysis();
+}
 
 function md2html(md) {
   if (!md) return '';
@@ -1332,11 +1404,13 @@ function clearView() {
   document.getElementById('chat-stream').innerHTML = '';
   document.getElementById('status-wrap').style.display = 'none';
   setChat(false);
+  stopProgress(true);
 }
 
 window.onload = () => {
   const c = localStorage.getItem('wyckoff_code');
   if (c) document.getElementById('code').value = c;
+  renderHist();
 };
 
 // 前端浏览器本地 IP 直连东方财富主力资金（JSONP，绕过海外服务器拦截）
@@ -1364,7 +1438,6 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
       cleanup();
       const klines = res && res.data && res.data.klines;
       if (!klines || !klines.length) return resolve({ ok: false, error: '东方财富返回空数据' });
-      // 字段: 0日期, 1主力净流入, 2小单, 3中单, 4大单, 5超大单, 6主力净占比
       const rows = klines.slice(-20).map(line => {
         const p = line.split(',');
         return {
@@ -1443,6 +1516,7 @@ async function startAnalysis() {
   currentEmFFSummary = '';
   document.getElementById('evidence-area').innerHTML = '';
   document.getElementById('chat-stream').innerHTML = '';
+  startProgress('1/3 正在拉取前复权行情与计算四维指标...', 25);
 
   try {
     const resp = await fetch('/api/analyze_stream', {
@@ -1471,7 +1545,8 @@ async function startAnalysis() {
           document.getElementById('pct-ruler').innerText = p.pct_banner;
           document.getElementById('core-ruler').innerText = p.core_banner;
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
-          // 异步触发浏览器二次直连东方财富主力资金
+          saveHist(p.symbol, p.display_title, freq + ':' + days, anchor);
+          updateProgress(60, '2/3 指标已就绪，正在流式推演 & 直连东财资金...');
           loadEastmoneyFFCard(p.symbol, p.freq);
           const panel = document.createElement('div');
           panel.className = 'llm-panel';
@@ -1484,6 +1559,8 @@ async function startAnalysis() {
         } else if (p.type === 'done') {
           const b = document.getElementById('llm-badge');
           if (b) b.innerText = `✅ 总耗时 ${p.elapsed_sec}s`;
+          updateProgress(100, `✅ 完成，总耗时 ${p.elapsed_sec}s`);
+          setTimeout(() => stopProgress(true), 800);
           chatHistory = [{role:'user', content:meta.init_prompt}, {role:'assistant', content:p.analysis || txt}];
           setChat(true);
         } else if (p.type === 'error') {
@@ -1492,6 +1569,7 @@ async function startAnalysis() {
       }
     }
   } catch (e) {
+    stopProgress(true);
     document.getElementById('chat-stream').innerHTML = `<div class="llm-panel" style="border-color:#ef4444;color:#fca5a5;">出错：${e.message}</div>`;
   } finally {
     btn.disabled = false; btn.innerText = '开始研判';
