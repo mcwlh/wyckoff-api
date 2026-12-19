@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.4")
+app = FastAPI(title="A股研判终端", version="7.6.5")
 
 app.add_middleware(
     CORSMiddleware,
@@ -66,7 +66,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.4",
+        "version": "7.6.5",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -129,57 +129,6 @@ def fetch_index_benchmark() -> Dict[str, Any]:
     except Exception:
         pass
     return {"ok": False, "pct_1d": 0.0, "pct_5d": 0.0, "pct_20d": 0.0, "desc": "上证指数参照暂缺"}
-
-def compute_local_money_flow(df: pd.DataFrame) -> Dict[str, Any]:
-    """本地确定性量价资金流：MFI(14) + CLV(资金流乘数法)估算净流入"""
-    if len(df) < 20:
-        return {"ok": False, "error": "K线样本不足20根", "summary_line": "本地量价资金流样本不足", "prompt_block": ""}
-
-    sub = df.tail(35).copy().reset_index(drop=True)
-    tp = (sub["high"] + sub["low"] + sub["close"]) / 3.0
-    raw_mf = tp * sub["vol"]
-    tp_diff = tp.diff().fillna(0.0)
-    pos_mf = np.where(tp_diff > 0, raw_mf, 0.0)
-    neg_mf = np.where(tp_diff < 0, raw_mf, 0.0)
-    pos_sum = pd.Series(pos_mf).rolling(14).sum()
-    neg_sum = pd.Series(neg_mf).rolling(14).sum().replace(0, np.nan)
-    mfi_series = 100.0 - (100.0 / (1.0 + pos_sum / neg_sum))
-    mfi_14 = round(float(mfi_series.iloc[-1]), 1) if pd.notna(mfi_series.iloc[-1]) else 50.0
-    mfi_prev = round(float(mfi_series.iloc[-6]), 1) if len(mfi_series) >= 6 and pd.notna(mfi_series.iloc[-6]) else mfi_14
-
-    if mfi_14 >= 80:
-        mfi_tag = "超买过热(防兑现)"
-    elif mfi_14 >= 50:
-        mfi_tag = "资金偏强(多头控盘)"
-    elif mfi_14 <= 20:
-        mfi_tag = "超卖冰点(盯反抽)"
-    else:
-        mfi_tag = "资金偏弱(空头占优)"
-
-    hl_range = (sub["high"] - sub["low"]).replace(0, np.nan)
-    clv = ((sub["close"] - sub["low"]) - (sub["high"] - sub["close"])) / hl_range
-    clv = clv.fillna(0.0).clip(-1.0, 1.0)
-    est_net_yi = (clv * sub["amount"]) / 1e8
-
-    d1 = round(float(est_net_yi.iloc[-1]), 2)
-    s5 = round(float(est_net_yi.tail(5).sum()), 2)
-    s10 = round(float(est_net_yi.tail(10).sum()), 2)
-    s20 = round(float(est_net_yi.tail(20).sum()), 2)
-
-    def _fmt(v): return f"{v:+.2f}亿"
-    return {
-        "ok": True,
-        "latest_date": str(sub.iloc[-1]["trade_date"]),
-        "mfi_14": mfi_14,
-        "mfi_prev": mfi_prev,
-        "mfi_tag": mfi_tag,
-        "latest_yi": d1,
-        "sum_5": s5,
-        "sum_10": s10,
-        "sum_20": s20,
-        "summary_line": f"MFI(14):{mfi_14}({mfi_tag}) ｜ 估算净流入 当日:{_fmt(d1)} ｜ 5日:{_fmt(s5)} ｜ 10日:{_fmt(s10)} ｜ 20日:{_fmt(s20)}",
-        "prompt_block": f"本地量价资金流(100%确定性): MFI(14)={mfi_14}(5日前{mfi_prev}, {mfi_tag}), CLV估算净流入 当日{_fmt(d1)} / 5日{_fmt(s5)} / 10日{_fmt(s10)} / 20日{_fmt(s20)}"
-    }
 
 def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
     now_ts = time.time()
@@ -909,7 +858,7 @@ def build_unified_core_observation(df: pd.DataFrame) -> Dict[str, Any]:
         "juece_info": jc_info, "ui_core_banner": ui_core_banner, "prompt_text": prompt_text
     }
 
-def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, local_mf) -> str:
+def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs) -> str:
     ev_items = "".join([
         f"<div class='ev-row'><b>{e['date']} {e['type']}</b> · {e['detail']} → <span class='ev-conf'>{e['confirm']}</span></div>"
         for e in wyckoff.get("events", [])
@@ -928,28 +877,10 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     # 占位卡片：由前端浏览器本地 IP 通过 JSONP 二次直连东方财富填充
     em_ff_placeholder = """
     <div id="em-ff-card" class="py-quant-card" style="border-color:#0ea5e9;">
-      <div class="py-quant-title" style="color:#38bdf8;">💰 口径①：东方财富主力资金（浏览器本地直连 · 正在获取...）</div>
-      <div style="font-size:0.8rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日资金流向，绕开服务器海外 IP 拦截...</div>
+      <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金流向（浏览器直连东方财富 · 正在获取...）</div>
+      <div style="font-size:0.8rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日资金流向...</div>
     </div>
     """
-
-    def _ff_col(v): return "#f87171" if v > 0 else ("#34d399" if v < 0 else "#cbd5e1")
-    if local_mf.get("ok"):
-        mf_col = "#f87171" if local_mf["mfi_14"] >= 50 else "#34d399"
-        lmf_html = f"""
-        <div class="py-quant-card" style="border-color:#10b981;">
-          <div class="py-quant-title" style="color:#34d399;">🧮 口径②：本地量价资金流（MFI14 + CLV估算净流入 · 截止 {local_mf['latest_date']} · 100%确定性）</div>
-          <div class="ff-grid" style="grid-template-columns: repeat(5, 1fr);">
-            <div class="ff-box"><div class="ff-lbl">MFI(14) {local_mf['mfi_tag']}</div><b style="color:{mf_col};">{local_mf['mfi_14']} <small style="color:#94a3b8;font-weight:normal;">(5日前{local_mf['mfi_prev']})</small></b></div>
-            <div class="ff-box"><div class="ff-lbl">当日估算</div><b style="color:{_ff_col(local_mf['latest_yi'])};">{local_mf['latest_yi']:+.2f}亿</b></div>
-            <div class="ff-box"><div class="ff-lbl">近 5 日估算</div><b style="color:{_ff_col(local_mf['sum_5'])};">{local_mf['sum_5']:+.2f}亿</b></div>
-            <div class="ff-box"><div class="ff-lbl">近 10 日估算</div><b style="color:{_ff_col(local_mf['sum_10'])};">{local_mf['sum_10']:+.2f}亿</b></div>
-            <div class="ff-box"><div class="ff-lbl">近 20 日估算</div><b style="color:{_ff_col(local_mf['sum_20'])};">{local_mf['sum_20']:+.2f}亿</b></div>
-          </div>
-        </div>
-        """
-    else:
-        lmf_html = ""
 
     cur_close = core_obs["cur_close"]
     ns, nr = pct_info["nearest_support"], pct_info["nearest_resistance"]
@@ -979,7 +910,6 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     </div>
 
     {em_ff_placeholder}
-    {lmf_html}
 
     <div class="mod-grid">
       <div class="mod-card">
@@ -1019,7 +949,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v764")
+    base_key = (ts_code, freq, "v765")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1092,7 +1022,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v764")
+    cache_key = (ts_code, days, freq, anchor.strip(), "v765")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1110,10 +1040,9 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     wave = analyze_elliott_candidates(df, freq=freq)
     obv = analyze_obv_joint(df, dow.get("pivots", []))
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info)
-    local_mf = compute_local_money_flow(df)
     idx_bench = idx_future.result() if idx_future else {"ok": False, "desc": "分钟级无大盘对照"}
 
-    quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, local_mf)
+    quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs)
     latest_bar = {k: (None if pd.isna(v) else v) for k, v in df.iloc[-1].to_dict().items()}
     enhanced_banner = f"{core_obs['ui_core_banner']} ｜ ⚖️ 净证据分:{syn['net_score']:+d}"
 
@@ -1123,7 +1052,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "is_realtime_patched": is_rt, "latest_bar": latest_bar,
         "pct_info": pct_info, "core_obs": {**core_obs, "ui_core_banner": enhanced_banner},
         "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "syn": syn,
-        "idx_bench": idx_bench, "local_mf": local_mf,
+        "idx_bench": idx_bench,
         "quant_tables_html": quant_tables_html
     }
     MARKET_CACHE[cache_key] = (now_ts, res)
@@ -1160,9 +1089,9 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 750) -> Generat
                 continue
 
 CONCISE_SYNTHESIS_PROMPT = """【精炼实战解读规范（320–450字，拒绝堆砌数据）】
-页面下方已由 Python 精确渲染《综合证据强度评分、冲突惩罚、本地MFI14+CLV估算资金流、四维模块证据卡、多空情景与台阶线位》，同时前端正在二次直连东方财富主力资金卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
+页面下方已由 Python 精确渲染《综合证据强度评分、冲突惩罚、四维模块证据卡、多空情景与台阶线位》，同时前端正在二次直连东方财富主力资金卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
 请直接用实战操盘手口吻输出 3 点精炼点评：
-1. **核心矛盾与裁决**：一针见血指出当前最大的共振点或冲突点（结合本地MFI14/CLV估算与OBV是否一致，为什么净证据分是这个值）。
+1. **核心矛盾与裁决**：一针见血指出当前最大的共振点或冲突点（为什么净证据分是这个值，量价与OBV是否一致）。
 2. **关键攻防与仓位建议**：结合当前盈亏比与大盘强弱，明确给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议及分批节奏。
 3. **盯盘执行锚点**：只写最核心的 1 个右侧确认价、1 个低吸参考价和 1 个绝对失效止损价（严格遵守：低于现价才是支撑，高于现价才是压力）。"""
 
@@ -1180,7 +1109,6 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
     init_prompt = f"""标的：**{data['display_title']}**（前复权 {lb['trade_date']} 收 **{lb['close']}元**, {lb['pct_chg']}%）
 综合评分：净分 {syn['net_score']:+d}（毛分 {syn['gross_score']:+d}，冲突惩罚 -{syn['penalty']}）｜ {syn['bias_label']}
 大盘对照：{data['idx_bench'].get('desc', '')}
-【量价资金-本地口径②】{data['local_mf'].get('prompt_block', '')}
 【威科夫事件链】{data['wyckoff']['prompt_block']}
 【道氏结构演变】{data['dow']['prompt_block']}
 【波浪候选与排除】{data['wave']['prompt_block']}
@@ -1251,7 +1179,7 @@ def chat_followup(req: ChatReq):
     patched = [dict(m) for m in req.messages]
     if patched and patched[-1]["role"] == "user":
         em_part = f"，东方财富主力资金:{req.em_ff_summary}" if req.em_ff_summary else ""
-        patched[-1]["content"] += f"\n\n【最新状态】净证据分{d['syn']['net_score']:+d}{em_part}，{d['local_mf'].get('summary_line','')}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
+        patched[-1]["content"] += f"\n\n【最新状态】净证据分{d['syn']['net_score']:+d}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
     reply = call_llm([{"role": "system", "content": "你是A股实战派操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + patched, max_tokens=550)
     return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "quant_tables_html": d["quant_tables_html"]}
 
@@ -1262,7 +1190,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6.4</title>
+<title>A股研判终端 v7.6.5</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1338,7 +1266,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.4 东财前端直连版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.5 东财前端直连版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1473,7 +1401,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!card) return;
   if (freq !== 'd') {
     currentEmFFSummary = '';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 口径①：东方财富主力资金（仅日线支持）</div><div style="font-size:0.8rem;color:#94a3b8;">当前为分钟周期，请切换日线查看主力资金净流入。</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 主力资金流向（仅日线支持）</div><div style="font-size:0.8rem;color:#94a3b8;">当前为分钟周期，请切换日线查看主力资金净流入。</div>`;
     return;
   }
   const ff = await fetchEastmoneyFundFlowJSONP(tsCode);
@@ -1481,7 +1409,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!ff.ok) {
     currentEmFFSummary = '';
     card.style.borderColor = '#64748b';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 口径①：东方财富主力资金（前端直连未获取到）</div><div style="font-size:0.8rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 主力资金流向（前端直连未获取到）</div><div style="font-size:0.8rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
     return;
   }
   const fmt = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '亿';
@@ -1489,7 +1417,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   currentEmFFSummary = `当日${fmt(ff.d1)}(占比${ff.pct.toFixed(2)}%), 5日${fmt(ff.d5)}, 10日${fmt(ff.d10)}, 20日${fmt(ff.d20)}`;
   card.style.borderColor = '#0ea5e9';
   card.innerHTML = `
-    <div class="py-quant-title" style="color:#38bdf8;">💰 口径①：东方财富主力资金（浏览器直连 · 截止 ${ff.date} · 超大 ${fmt(ff.superD1)} / 大单 ${fmt(ff.bigD1)}）</div>
+    <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金流向（浏览器直连东方财富 · 截止 ${ff.date} · 超大 ${fmt(ff.superD1)} / 大单 ${fmt(ff.bigD1)}）</div>
     <div class="ff-grid">
       <div class="ff-box"><div class="ff-lbl">当日主力 (${ff.pct >= 0 ? '+' : ''}${ff.pct.toFixed(2)}%)</div><b style="color:${col(ff.d1)};">${fmt(ff.d1)}</b></div>
       <div class="ff-box"><div class="ff-lbl">近 5 日累计</div><b style="color:${col(ff.d5)};">${fmt(ff.d5)}</b></div>
