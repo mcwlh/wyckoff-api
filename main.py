@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.1-emotion")
+app = FastAPI(title="A股研判终端", version="7.7.2-fast")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,8 +28,8 @@ TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "") or ZHIPU_API_KEY
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
-LLM_MODEL = os.getenv("LLM_MODEL", "glm-4.5-flash")
-LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "glm-4-flash-250414")
+LLM_MODEL = os.getenv("LLM_MODEL", "glm-4-flash-250414")
+LLM_FALLBACK_MODEL = os.getenv("LLM_FALLBACK_MODEL", "glm-4.5-flash")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 HTTP_SESSION = requests.Session()
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.1-emotion",
+        "version": "7.7.2-fast",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -810,14 +810,17 @@ def _judge_hit(net_score: int, actual_pct: float) -> str:
 
 def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
     trough_pct = 45.0 if freq == "d" else 12.0
-    latest_close = float(df.iloc[-1]["close"])
+    latest_idx = len(df) - 1
+    latest_close = float(df.iloc[latest_idx]["close"])
     recaps = []
     for offset, label in [(2, "前2日 (T-2)"), (1, "前1日 (T-1)")]:
-        if len(df) - offset < 35:
+        idx = latest_idx - offset
+        next_idx = idx + 1
+        if idx < 34 or next_idx > latest_idx:
             continue
-        sub_df = df.iloc[:-offset].reset_index(drop=True)
-        c_then = float(sub_df.iloc[-1]["close"])
-        d_then = str(sub_df.iloc[-1]["trade_date"])
+        sub_df = df.iloc[:idx + 1].reset_index(drop=True)
+        c_then = float(df.iloc[idx]["close"])
+        d_then = str(df.iloc[idx]["trade_date"])
 
         core_s = build_unified_core_observation(sub_df)
         pct_s = compute_pct_levels(sub_df, anchor_input=anchor_input, trough_pct=trough_pct)
@@ -827,7 +830,7 @@ def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str 
         obv_s = analyze_obv_joint(sub_df, dow_s.get("pivots", []))
         syn_s = compute_synthesis_engine(wyk_s, dow_s, wav_s, obv_s, core_s, pct_s, mode=mode, leader=None)
 
-        next_c = float(df.iloc[-offset + 1]["close"])
+        next_c = float(df.iloc[next_idx]["close"])
         next_pct = round((next_c - c_then) / c_then * 100.0, 2) if c_then > 0 else 0.0
         cum_pct = round((latest_close - c_then) / c_then * 100.0, 2) if c_then > 0 else 0.0
 
@@ -1179,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v771")
+    base_key = (ts_code, freq, "v772")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1253,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v771")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v772")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1323,63 +1326,56 @@ def call_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> str:
     last_err = ""
     for m_name in _candidate_models():
         payload = _build_llm_payload(m_name, messages, max_tokens, stream=False)
-        for attempt in range(2):
-            try:
-                resp = HTTP_SESSION.post(
-                    LLM_BASE_URL,
-                    headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                    json=payload, timeout=30
-                )
-                if resp.status_code == 200:
-                    return resp.json()["choices"][0]["message"]["content"]
-                last_err = resp.text
-                if _is_overload_error(resp.status_code, resp.text):
-                    time.sleep(0.8 * (attempt + 1))
-                    continue
-                break
-            except Exception as e:
-                last_err = str(e)
-                time.sleep(0.8)
+        try:
+            resp = HTTP_SESSION.post(
+                LLM_BASE_URL,
+                headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
+                json=payload, timeout=25
+            )
+            if resp.status_code == 200:
+                return resp.json()["choices"][0]["message"]["content"]
+            last_err = resp.text
+            if _is_overload_error(resp.status_code, resp.text):
+                continue
+        except Exception as e:
+            last_err = str(e)
+            continue
     raise HTTPException(status_code=502, detail=f"大模型 API 调用失败: {last_err}")
 
-def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generator[str, None, None]:
+def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generator[Dict[str, Any], None, None]:
     if not LLM_API_KEY:
         raise HTTPException(status_code=500, detail="未配置 LLM_API_KEY / ZHIPU_API_KEY")
     last_err = ""
     for m_name in _candidate_models():
         payload = _build_llm_payload(m_name, messages, max_tokens, stream=True)
-        for attempt in range(2):
-            try:
-                with HTTP_SESSION.post(
-                    LLM_BASE_URL,
-                    headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
-                    json=payload, timeout=30, stream=True
-                ) as resp:
-                    if resp.status_code != 200:
-                        last_err = resp.text
-                        if _is_overload_error(resp.status_code, resp.text):
-                            time.sleep(0.8 * (attempt + 1))
-                            continue
+        try:
+            with HTTP_SESSION.post(
+                LLM_BASE_URL,
+                headers={"Authorization": f"Bearer {LLM_API_KEY}", "Content-Type": "application/json"},
+                json=payload, timeout=25, stream=True
+            ) as resp:
+                if resp.status_code != 200:
+                    last_err = resp.text
+                    continue
+                yielded = False
+                for raw_line in resp.iter_lines(decode_unicode=True):
+                    if not raw_line or not raw_line.strip().startswith("data:"):
+                        continue
+                    ds = raw_line.strip()[5:].strip()
+                    if ds == "[DONE]":
                         break
-                    yielded = False
-                    for raw_line in resp.iter_lines(decode_unicode=True):
-                        if not raw_line or not raw_line.strip().startswith("data:"):
-                            continue
-                        ds = raw_line.strip()[5:].strip()
-                        if ds == "[DONE]":
-                            break
-                        try:
-                            delta = json.loads(ds)["choices"][0].get("delta", {}).get("content", "")
-                            if delta:
-                                yielded = True
-                                yield delta
-                        except Exception:
-                            continue
-                    if yielded:
-                        return
-            except Exception as e:
-                last_err = str(e)
-                time.sleep(0.8)
+                    try:
+                        delta = json.loads(ds)["choices"][0].get("delta", {}).get("content", "")
+                        if delta:
+                            yielded = True
+                            yield {"model": m_name, "content": delta}
+                    except Exception:
+                        continue
+                if yielded:
+                    return
+        except Exception as e:
+            last_err = str(e)
+            continue
     raise HTTPException(status_code=502, detail=f"流式调用失败: {last_err}")
 
 CONCISE_SYNTHESIS_PROMPT = """【精炼实战解读规范（320–450字，拒绝堆砌数据）】
@@ -1453,16 +1449,23 @@ def analyze_stock_stream(req: AnalyzeReq):
         }
         yield f"data: {json.dumps(meta_payload, ensure_ascii=False)}\n\n"
         full = []
+        used_model = LLM_MODEL
+        llm_t0 = time.time()
+        ttft_sec = None
         try:
-            for tok in stream_llm(msgs, max_tokens=700):
+            for chunk in stream_llm(msgs, max_tokens=700):
+                if ttft_sec is None:
+                    ttft_sec = round(time.time() - llm_t0, 2)
+                used_model = chunk["model"]
+                tok = chunk["content"]
                 full.append(tok)
                 yield f"data: {json.dumps({'type':'delta','content':tok}, ensure_ascii=False)}\n\n"
-        except Exception as e:
+        except Exception:
             fallback_msg = "⚠️ 上游模型当前拥塞或超时，已自动保留下方全部量化证据卡、回溯验证与熔断横幅；请稍后重试或直接追问。"
             yield f"data: {json.dumps({'type':'delta','content':fallback_msg}, ensure_ascii=False)}\n\n"
-            yield f"data: {json.dumps({'type':'done','analysis':fallback_msg,'degraded_llm':True,'elapsed_sec':round(time.time()-t0,1)}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type':'done','analysis':fallback_msg,'degraded_llm':True,'model':used_model,'ttft_sec':ttft_sec,'elapsed_sec':round(time.time()-t0,1)}, ensure_ascii=False)}\n\n"
             return
-        yield f"data: {json.dumps({'type':'done','analysis':''.join(full),'elapsed_sec':round(time.time()-t0,1)}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type':'done','analysis':''.join(full),'model':used_model,'ttft_sec':ttft_sec,'elapsed_sec':round(time.time()-t0,1)}, ensure_ascii=False)}\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 @app.post("/api/analyze")
@@ -1499,7 +1502,6 @@ def chat_followup(req: ChatReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
-    # 裁剪历史：仅保留最近 4 轮对话，避免多轮追问越滚越慢
     trimmed = [dict(m) for m in req.messages[-8:]]
     if trimmed and trimmed[-1]["role"] == "user":
         em_part = f"，东方财富主力资金:{req.em_ff_summary}" if req.em_ff_summary else ""
@@ -1515,7 +1517,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.1</title>
+<title>A股研判终端 v7.7.2</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1599,7 +1601,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.1 · 情绪龙头熔断·极速非思考版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.2 · glm-4-flash极速版·回溯索引已修复</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1951,7 +1953,9 @@ async function startAnalysis() {
           if (llmEl) llmEl.innerHTML = md2html(txt);
         } else if (p.type === 'done') {
           const b = document.getElementById('llm-badge');
-          if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级 (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s`;
+          const mInfo = p.model ? ` · ${p.model}` : '';
+          const tInfo = p.ttft_sec != null ? ` · 首字 ${p.ttft_sec}s` : '';
+          if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级${mInfo} (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s${mInfo}${tInfo}`;
           if (meta) saveStockMemory(meta.symbol, meta.latest_date, meta.latest_close, meta.net_score, meta.bias_short, meta.inval_price, meta.tier, meta.degraded);
           updateProgress(100, `✅ 完成，总耗时 ${p.elapsed_sec}s`);
           setTimeout(() => stopProgress(true), 800);
