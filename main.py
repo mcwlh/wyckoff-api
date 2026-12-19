@@ -1049,6 +1049,101 @@ def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
         "signal_str": signal_str
     }
 
+
+
+def analyze_four_core_modules(df: pd.DataFrame, freq: str = "d") -> Dict[str, Any]:
+    """四大独立技术模块：威科夫量价、道氏结构、波浪/Fibonacci、OBV能量潮。轻量、规则透明，不把启发式结果包装成确定预测。"""
+    n = len(df)
+    if n < 8:
+        msg = "样本不足（至少8根K线），暂不输出结构结论"
+        return {"wyckoff": msg, "dow": msg, "wave_fib": msg, "obv": msg, "html": ""}
+    d = df.tail(min(n, 180 if freq == "d" else 100)).reset_index(drop=True)
+    last = d.iloc[-1]
+    close = float(last["close"]); high = float(last["high"]); low = float(last["low"])
+    vol = float(last.get("vol", 0) or 0)
+    vma5 = float(d["vol"].tail(5).mean()) if float(d["vol"].tail(5).mean()) > 0 else 0
+    vratio = vol / vma5 if vma5 else 0
+    body = abs(float(last["close"])-float(last["open"])) / max(abs(float(last["open"])), 1e-9)
+    upper = (high-max(float(last["open"]),close))/max(close,1e-9)
+    lower = (min(float(last["open"]),close)-low)/max(close,1e-9)
+    rng = max(high-low,1e-9)
+    close_pos = (close-low)/rng
+
+    # 1. Wyckoff: 45K range context + effort/result + candle location
+    box = d.tail(min(45,len(d)))
+    box_hi=float(box["high"].max()); box_lo=float(box["low"].min())
+    box_pos=(close-box_lo)/max(box_hi-box_lo,1e-9)
+    wyckoff="区间中部：供需暂时平衡，等待突破/跌破确认"
+    if vratio >= 1.5 and body < 0.012 and upper > 0.025 and close_pos < 0.65:
+        wyckoff="放量但涨幅有限/上影明显：疑似供给压制或派发，需后续K线确认"
+    elif vratio >= 1.5 and close_pos > 0.78 and close > float(d.iloc[-2]["high"]):
+        wyckoff="放量收于高位并越过前高：需求占优，候选SOS/有效突破（观察回踩）"
+    elif vratio <= 0.75 and close >= float(d.iloc[-6:]["close"].min()) and lower > 0.018:
+        wyckoff="缩量下探后收回、下影较长：候选Spring/测试供给，尚需反弹确认"
+    elif vratio <= 0.75 and close < float(d.iloc[-2]["close"]):
+        wyckoff="缩量回落：卖压暂缓，但不等同于底部反转"
+    elif close < box_lo * 1.005:
+        wyckoff="跌出近45K区间下沿：供给占优，关注回抽能否收复"
+    elif close > box_hi * 0.995:
+        wyckoff="逼近/突破近45K区间上沿：需求测试区，警惕假突破"
+    wyckoff_detail=f"45K区间 {box_lo:.2f}–{box_hi:.2f}元，位置{box_pos*100:.1f}%；当日量/5均量={vratio:.2f}，实体={body*100:.2f}%，上/下影={upper*100:.1f}%/{lower*100:.1f}%"
+
+    # 2. Dow: use swing highs/lows from a modest percentage threshold
+    piv=find_zigzag_pivots(d, zigzag_pct=8.0 if freq=="d" else 3.0)
+    hp=[x for x in piv if x.get("type","").startswith("H")]
+    lp=[x for x in piv if x.get("type","").startswith("L")]
+    ht="?"; lt="?"
+    if len(hp)>=2: ht="HH" if hp[-1]["price"]>hp[-2]["price"]*1.003 else ("LH" if hp[-1]["price"]<hp[-2]["price"]*0.997 else "EQH")
+    if len(lp)>=2: lt="HL" if lp[-1]["price"]>lp[-2]["price"]*1.003 else ("LL" if lp[-1]["price"]<lp[-2]["price"]*0.997 else "EQL")
+    defense=round(float(lp[-1]["price"]),2) if lp else round(float(d["low"].tail(20).min()),2)
+    ceiling=round(float(hp[-1]["price"]),2) if hp else round(float(d["high"].tail(20).max()),2)
+    if ht=="HH" and lt=="HL": dow="上升结构（HH+HL）"
+    elif ht=="LH" and lt=="LL": dow="下降结构（LH+LL）"
+    elif ht=="LH" and lt=="HL": dow="收敛整理（LH+HL）"
+    elif ht=="HH" and lt=="LL": dow="波动扩张（HH+LL），方向分歧"
+    else: dow=f"结构过渡/未确认（波峰{ht}、波谷{lt}）"
+    if close < defense: dow += f"；收盘跌破结构防守位{defense:.2f}元，结构转弱"
+    elif close > ceiling: dow += f"；收盘突破最近波峰{ceiling:.2f}元，等待有效站稳"
+    dow_detail=f"最近波峰序列：{hp[-2]['price']:.2f}→{hp[-1]['price']:.2f}（{ht}）" if len(hp)>=2 else "波峰样本不足"
+    dow_detail += f"；最近波谷序列：{lp[-2]['price']:.2f}→{lp[-1]['price']:.2f}（{lt}）" if len(lp)>=2 else "；波谷样本不足"
+    dow_detail += f"；结构防守位{defense:.2f}元 / 突破观察位{ceiling:.2f}元"
+
+    # 3. Quantified Elliott/Fib: only score recent alternating pivots, explicitly probabilistic
+    wave="波段拐点不足，浪型不强行标注"
+    fib="暂无可靠锚点"
+    if len(piv)>=4:
+        legs=[]
+        for a,b in zip(piv[-5:-1],piv[-4:]):
+            legs.append({"dir":1 if b["price"]>a["price"] else -1,"a":float(a["price"]),"b":float(b["price"]),"move":abs(float(b["price"])-float(a["price"])),"date":str(b["date"])})
+        ups=[x for x in legs if x["dir"]==1]
+        if len(legs)>=3 and legs[-1]["dir"]==-1 and ups:
+            impulse=ups[-1]; retr=(impulse["b"]-close)/max(impulse["move"],1e-9)
+            r382=impulse["b"]-impulse["move"]*.382; r500=impulse["b"]-impulse["move"]*.5; r618=impulse["b"]-impulse["move"]*.618
+            fib=f"最近上升波段 {impulse['a']:.2f}→{impulse['b']:.2f}；回撤参考0.382={r382:.2f}、0.500={r500:.2f}、0.618={r618:.2f}元；当前回撤约{retr*100:.1f}%"
+            wave="最近波段呈上行后回调；仅作波浪候选结构，不足以确认浪级/完整1-5浪"
+        elif ups:
+            u=ups[-1]; wave="最近可识别上升波段，需更多拐点判断推动/修正浪"
+            fib=f"上升波段 {u['a']:.2f}→{u['b']:.2f}；回撤位0.382={u['b']-u['move']*.382:.2f}、0.500={u['b']-u['move']*.5:.2f}、0.618={u['b']-u['move']*.618:.2f}元；扩展1.000={u['a']+u['move']:.2f}、1.618={u['a']+u['move']*1.618:.2f}元"
+    wave += "；浪型置信度：低/中（ZigZag拐点受阈值影响）"
+
+    # 4. OBV: normalized slope and price/OBV confirmation over 20 bars
+    obv=d["obv"].astype(float) if "obv" in d else (np.sign(d["close"].diff().fillna(0))*d["vol"]).cumsum()/10000
+    obv_slope=float(obv.iloc[-1]-obv.iloc[-min(20,len(obv))])
+    p20=float(d["close"].iloc[-1]-d["close"].iloc[-min(20,len(d))])
+    obv_signal="价格与OBV方向基本同步"
+    if p20>0 and obv_slope<0: obv_signal="价格走高但OBV回落：资金确认偏弱，候选顶背离"
+    elif p20<0 and obv_slope>0: obv_signal="价格走低但OBV抬升：候选底背离/吸收卖压"
+    elif p20>0 and obv_slope>0: obv_signal="价格与OBV同步上行：量能确认偏多"
+    elif p20<0 and obv_slope<0: obv_signal="价格与OBV同步下行：量能确认偏空"
+    obv_detail=f"20根窗口价格变化{p20:+.2f}元，OBV变化{obv_slope:+.2f}万股；OBV10均线={float(d['obv_ma10'].iloc[-1]):.2f}（若字段可用）" if "obv_ma10" in d and pd.notna(d["obv_ma10"].iloc[-1]) else f"20根窗口价格变化{p20:+.2f}元，OBV变化{obv_slope:+.2f}万股"
+
+    rows=[("威科夫量价",wyckoff,wyckoff_detail),("道氏结构",dow,dow_detail),("波浪定量 / 斐波那契",wave,fib),("OBV能量潮",obv_signal,obv_detail)]
+    html='<div class="py-quant-card"><div class="py-quant-title">🧭 四大核心分析模块（独立计算 · 规则信号非预测）</div><table class="q-table"><thead><tr><th>模块</th><th>当前判读</th><th>定量依据 / 关键参考</th></tr></thead><tbody>'
+    html+=''.join(f'<tr><td><b>{a}</b></td><td>{b}</td><td style="font-size:.78rem">{c}</td></tr>' for a,b,c in rows)
+    html+='</tbody></table><div class="q-trig-muted">说明：波浪计数与威科夫事件属于规则启发式识别；关键位需用后续收盘、成交量和更高周期验证，不构成投资建议。</div></div>'
+    return {"wyckoff":wyckoff+"；"+wyckoff_detail,"dow":dow+"；"+dow_detail,"wave_fib":wave+"；"+fib,"obv":obv_signal+"；"+obv_detail,"html":html}
+
+
 def build_deep_quant_signals(
     df: pd.DataFrame,
     pct_info: Dict[str, Any],
@@ -1625,6 +1720,8 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
 
     idx_bench = idx_future.result() if idx_future is not None else {"ok": False, "desc": "分钟级分时结构无需大盘对照"}
     deep_signals_block = build_deep_quant_signals(df, pct_info, core_obs, idx_bench, dow_wave)
+    core_modules = analyze_four_core_modules(df, freq=freq)
+    deep_signals_block += "\n\n【四大核心模块独立结论】\n" + "\n".join(["• 威科夫："+core_modules["wyckoff"], "• 道氏："+core_modules["dow"], "• 波浪/Fib："+core_modules["wave_fib"], "• OBV："+core_modules["obv"]])
     light_insights = build_lightweight_market_insights(df)
 
     # 补充道氏与波浪简报到顶部状态条
@@ -1644,7 +1741,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
 
     raw_last = df_recent.iloc[-1].to_dict()
     latest_bar = {k: (None if pd.isna(v) else v) for k, v in raw_last.items()}
-    quant_tables_html = render_python_quant_tables(pct_info, core_obs, latest_bar, dow_wave)
+    quant_tables_html = render_python_quant_tables(pct_info, core_obs, latest_bar, dow_wave) + core_modules["html"]
 
     core_obs_out = dict(core_obs)
     core_obs_out["ui_core_banner"] = enhanced_core_banner
@@ -1663,6 +1760,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "macro_block": macro_block,
         "deep_signals_block": deep_signals_block,
         "dow_wave": dow_wave,
+        "core_modules": {k:v for k,v in core_modules.items() if k != "html"},
         "pct_info": pct_info,
         "core_obs": core_obs_out,
         "quant_tables_html": quant_tables_html,
@@ -2039,7 +2137,7 @@ def index_page():
 </head>
 <body>
   <h1>
-    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡全五维定量版 v8.0</small></span>
+    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡四大核心分析版 v9.0</small></span>
   </h1>
   <div class="card">
     <div class="control-grid">
@@ -2062,7 +2160,7 @@ def index_page():
         </optgroup>
       </select>
       <input id="code" type="password" placeholder="访问密码">
-      <button id="btn" onclick="startAnalysis()">开始五维研判</button>
+      <button id="btn" onclick="startAnalysis()">开始四大模块研判</button>
     </div>
     <div class="sub-inputs">
       <input id="anchor" type="text" placeholder="可选覆盖基准: 日期20260409 或 前复权低价">
@@ -2149,7 +2247,7 @@ def index_page():
 
   <div id="progress-box" class="progress-box">
     <div class="progress-head">
-      <span id="progress-stage">⚡ 腾讯前复权直连 + 全五维定量算表（道氏/波浪/威科夫/OBV/台阶线）...</span>
+      <span id="progress-stage">⚡ 腾讯前复权直连 + 四大核心分析算表（威科夫/道氏/波浪Fib/OBV）...</span>
       <span id="progress-timer">已耗时 0.0s / 预计 ~2.8s</span>
     </div>
     <div class="progress-track">
@@ -2187,7 +2285,7 @@ def index_page():
 
   <div id="chat-bar">
     <div id="chat-inner">
-      <input id="followup-input" type="text" disabled placeholder="先点上方「开始五维研判」或载入档案，即可多轮追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
+      <input id="followup-input" type="text" disabled placeholder="先点上方「开始四大模块研判」或载入档案，即可多轮追问..." onkeydown="if(event.key==='Enter') sendFollowup()">
       <button id="send-btn" disabled onclick="sendFollowup()">同步追问</button>
     </div>
   </div>
@@ -2507,7 +2605,7 @@ function startTimer(isFollowup = false) {
     }
 
     if (numSec <= 0.6) {
-      pStage.innerText = '⚡ 阶段 1/2：腾讯前复权直连 + 全五维定量算表（道氏/波浪/威科夫/OBV）...';
+      pStage.innerText = '⚡ 阶段 1/2：腾讯前复权直连 + 四大核心分析算表（威科夫/道氏/波浪Fib/OBV）...';
       pTimer.innerText = `已耗时 ${sec}s / 预计 ~2.8s`;
       pFill.style.width = Math.min(55, 25 + numSec * 50) + '%';
     } else {
@@ -2558,7 +2656,7 @@ function setChatEnabled(enabled) {
   sendBtn.disabled = !enabled;
   input.placeholder = enabled
     ? '输入追问（如：前复权成本XX被套怎么办、明天怎么看）...'
-    : '先点上方「开始五维研判」或载入档案，即可多轮追问...';
+    : '先点上方「开始四大模块研判」或载入档案，即可多轮追问...';
 }
 
 window.onload = () => {
@@ -2921,7 +3019,7 @@ async function startAnalysis() {
     stream.innerHTML = `<div class="msg-box msg-ai"><p style="color:#f87171;">错误详情：${e.message}</p></div>`;
   } finally {
     btn.disabled = false;
-    btn.innerText = '开始五维研判';
+    btn.innerText = '开始四大模块研判';
   }
 }
 
