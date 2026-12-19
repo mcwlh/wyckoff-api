@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.0")
+app = FastAPI(title="A股研判终端", version="7.6.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -67,7 +67,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.0",
+        "version": "7.6.1",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -109,7 +109,7 @@ def fetch_index_benchmark() -> Dict[str, Any]:
         params = {
             "param": f"sh000001,day,{start_dt.strftime('%Y-%m-%d')},{end_dt.strftime('%Y-%m-%d')},40,qfq"
         }
-        resp = HTTP_SESSION.get(url, params=params, timeout=2.0).json()
+        resp = HTTP_SESSION.get(url, params=params, timeout=2.5).json()
         klines = ((resp.get("data") or {}).get("sh000001") or {}).get("day") or []
         if len(klines) >= 21:
             closes = [float(k[2]) for k in klines]
@@ -131,60 +131,133 @@ def fetch_index_benchmark() -> Dict[str, Any]:
         pass
     return {"ok": False, "pct_1d": 0.0, "pct_5d": 0.0, "pct_20d": 0.0, "desc": "上证指数参照暂缺"}
 
+def _build_ff_result(rows: List[Dict[str, Any]], source_name: str) -> Dict[str, Any]:
+    recent_5 = rows[-5:]
+    recent_10 = rows[-10:]
+    recent_20 = rows[-20:]
+    sum_5 = round(sum(x["net_yi"] for x in recent_5), 2)
+    sum_10 = round(sum(x["net_yi"] for x in recent_10), 2)
+    sum_20 = round(sum(x["net_yi"] for x in recent_20), 2)
+    latest_d = rows[-1]
+    def _fmt(v): return f"{v:+.2f}亿"
+    return {
+        "ok": True,
+        "source": source_name,
+        "latest_date": latest_d["date"],
+        "latest_yi": round(latest_d["net_yi"], 2),
+        "latest_pct": round(latest_d.get("pct", 0.0), 2),
+        "sum_5": sum_5,
+        "sum_10": sum_10,
+        "sum_20": sum_20,
+        "summary_line": f"当日:{_fmt(latest_d['net_yi'])} ｜ 5日:{_fmt(sum_5)} ｜ 10日:{_fmt(sum_10)} ｜ 20日:{_fmt(sum_20)}",
+        "prompt_block": f"主力资金净流入({source_name}): 当日{_fmt(latest_d['net_yi'])}({latest_d.get('pct',0.0):+.2f}%), 近5日{_fmt(sum_5)}, 近10日{_fmt(sum_10)}, 近20日{_fmt(sum_20)}"
+    }
+
 def fetch_fund_flow(ts_code: str) -> Dict[str, Any]:
-    """拉取东方财富主力资金净流入（与 data.eastmoney.com/zjlx 同源），计算近5/10/20日净流入"""
+    """多源拉取主力资金净流入（东方财富push2his -> push2 -> Tushare moneyflow），带错误日志与可见原因"""
     now_ts = time.time()
     if ts_code in FUND_FLOW_CACHE:
         c_ts, c_data = FUND_FLOW_CACHE[ts_code]
-        if now_ts - c_ts < 60.0:
+        if now_ts - c_ts < 60.0 and c_data.get("ok"):
             return c_data
 
     code_num, suffix = ts_code.split(".")
     secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
-    url = "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"
-    params = {
-        "lmt": "25",
-        "klt": "101",
-        "secid": secid,
-        "fields1": "f1,f2,f3,f7",
-        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        "Referer": f"https://data.eastmoney.com/zjlx/{code_num}.html"
     }
-    headers = {"User-Agent": "Mozilla/5.0", "Referer": f"https://data.eastmoney.com/zjlx/{code_num}.html"}
-    try:
-        resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=2.5).json()
-        klines = ((resp.get("data") or {}).get("klines")) or []
-        rows = []
-        for item in klines:
-            parts = item.split(",")
-            if len(parts) >= 2:
-                net_yuan = float(parts[1])
-                net_pct = float(parts[6]) if len(parts) >= 7 else 0.0
-                rows.append({"date": parts[0], "net_yi": net_yuan / 1e8, "net_wan": net_yuan / 1e4, "pct": net_pct})
-        if rows:
-            recent_5 = rows[-5:]
-            recent_10 = rows[-10:]
-            recent_20 = rows[-20:]
-            sum_5 = round(sum(x["net_yi"] for x in recent_5), 2)
-            sum_10 = round(sum(x["net_yi"] for x in recent_10), 2)
-            sum_20 = round(sum(x["net_yi"] for x in recent_20), 2)
-            latest_d = rows[-1]
-            def _fmt(v): return f"{v:+.2f}亿"
-            res = {
-                "ok": True,
-                "latest_date": latest_d["date"],
-                "latest_yi": round(latest_d["net_yi"], 2),
-                "latest_pct": round(latest_d["pct"], 2),
-                "sum_5": sum_5,
-                "sum_10": sum_10,
-                "sum_20": sum_20,
-                "summary_line": f"当日:{_fmt(latest_d['net_yi'])}({latest_d['pct']:+.2f}%) ｜ 5日:{_fmt(sum_5)} ｜ 10日:{_fmt(sum_10)} ｜ 20日:{_fmt(sum_20)}",
-                "prompt_block": f"主力资金净流入(东方财富同源): 当日{_fmt(latest_d['net_yi'])}({latest_d['pct']:+.2f}%), 近5日{_fmt(sum_5)}, 近10日{_fmt(sum_10)}, 近20日{_fmt(sum_20)}"
+    errors: List[str] = []
+
+    # 源 1 & 2：东方财富 push2his / push2
+    em_urls = [
+        ("东方财富push2his", "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get"),
+        ("东方财富push2", "https://push2.eastmoney.com/api/qt/stock/fflow/kline/get"),
+    ]
+    for src_name, url in em_urls:
+        try:
+            params = {
+                "lmt": "25",
+                "klt": "101",
+                "secid": secid,
+                "fields1": "f1,f2,f3,f7",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63"
             }
-            FUND_FLOW_CACHE[ts_code] = (now_ts, res)
-            return res
-    except Exception:
-        pass
-    return {"ok": False, "summary_line": "主力资金数据暂不可用", "prompt_block": "主力资金净流入: 暂缺"}
+            resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=5.0)
+            if resp.status_code != 200:
+                raise RuntimeError(f"HTTP {resp.status_code}")
+            klines = ((resp.json().get("data") or {}).get("klines")) or []
+            rows = []
+            for item in klines:
+                parts = item.split(",")
+                if len(parts) >= 2:
+                    net_yuan = float(parts[1])
+                    net_pct = float(parts[6]) if len(parts) >= 7 else 0.0
+                    rows.append({"date": parts[0], "net_yi": net_yuan / 1e8, "pct": net_pct})
+            if rows:
+                res = _build_ff_result(rows, src_name)
+                FUND_FLOW_CACHE[ts_code] = (now_ts, res)
+                return res
+            else:
+                errors.append(f"{src_name}: 返回空数据")
+        except Exception as e:
+            msg = f"{src_name}: {type(e).__name__}({str(e)[:60]})"
+            errors.append(msg)
+            print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
+
+    # 源 3：Tushare moneyflow（如果配置了 TUSHARE_TOKEN）
+    if TUSHARE_TOKEN:
+        try:
+            end_dt = get_beijing_now()
+            start_dt = end_dt - timedelta(days=45)
+            resp = HTTP_SESSION.post(
+                "http://api.tushare.pro",
+                json={
+                    "api_name": "moneyflow",
+                    "token": TUSHARE_TOKEN,
+                    "params": {
+                        "ts_code": ts_code,
+                        "start_date": start_dt.strftime("%Y%m%d"),
+                        "end_date": end_dt.strftime("%Y%m%d"),
+                    },
+                    "fields": "trade_date,buy_elg_amount,sell_elg_amount,buy_lg_amount,sell_lg_amount"
+                },
+                timeout=6.0
+            ).json()
+            items = (resp.get("data") or {}).get("items") or []
+            fields = (resp.get("data") or {}).get("fields") or []
+            if items and fields:
+                df_mf = pd.DataFrame(items, columns=fields).sort_values("trade_date")
+                rows = []
+                for _, r in df_mf.iterrows():
+                    # 主力 = 超大单 + 大单（单位：万元 -> 除以 10000 转亿元）
+                    net_wan = (
+                        float(r["buy_elg_amount"] or 0) - float(r["sell_elg_amount"] or 0) +
+                        float(r["buy_lg_amount"] or 0) - float(r["sell_lg_amount"] or 0)
+                    )
+                    d_str = str(r["trade_date"])
+                    d_fmt = f"{d_str[:4]}-{d_str[4:6]}-{d_str[6:]}" if len(d_str) == 8 else d_str
+                    rows.append({"date": d_fmt, "net_yi": net_wan / 10000.0, "pct": 0.0})
+                if rows:
+                    res = _build_ff_result(rows, "Tushare主力(超大+大单)")
+                    FUND_FLOW_CACHE[ts_code] = (now_ts, res)
+                    return res
+            else:
+                msg = f"Tushare: {resp.get('msg') or '返回空数据'}"
+                errors.append(msg)
+                print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
+        except Exception as e:
+            msg = f"Tushare: {type(e).__name__}({str(e)[:60]})"
+            errors.append(msg)
+            print(f"[FUND_FLOW_ERR] {ts_code} {msg}", flush=True)
+
+    err_summary = " ｜ ".join(errors) if errors else "未知原因"
+    return {
+        "ok": False,
+        "error": err_summary,
+        "summary_line": f"主力资金拉取失败：{err_summary}",
+        "prompt_block": f"主力资金净流入: 暂不可用({err_summary})"
+    }
 
 def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any]]:
     now_ts = time.time()
@@ -850,9 +923,6 @@ def compute_pct_levels(df: pd.DataFrame, anchor_input: str = "", trough_pct: flo
     dates = df["trade_date"].astype(str).values
     n = len(df)
     latest_close = round(float(closes[-1]), 2)
-    latest_low = round(float(lows[-1]), 2)
-    latest_high = round(float(highs[-1]), 2)
-    prev_close = round(float(closes[-2]), 2) if n >= 2 else latest_close
 
     trough_res = find_tdx_troughbars_low(df, zigzag_pct=trough_pct)
     if trough_res is not None:
@@ -980,17 +1050,24 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     ]) if syn["conflicts"] else "<div style='color:#34d399;font-size:0.82rem;'>✅ 当前各维度方向基本一致，未触发显著冲突扣分。</div>"
 
     def _ff_col(v): return "#f87171" if v > 0 else ("#34d399" if v < 0 else "#cbd5e1")
-    ff_html = ""
     if fund_flow.get("ok"):
         ff_html = f"""
         <div class="py-quant-card" style="border-color:#0ea5e9;">
-          <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金净流入（东方财富同源 · 截止 {fund_flow['latest_date']}）</div>
+          <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金净流入（{fund_flow.get('source','东方财富同源')} · 截止 {fund_flow['latest_date']}）</div>
           <div class="ff-grid">
             <div class="ff-box"><div class="ff-lbl">当日净额 ({fund_flow['latest_pct']:+.2f}%)</div><b style="color:{_ff_col(fund_flow['latest_yi'])};">{fund_flow['latest_yi']:+.2f}亿</b></div>
             <div class="ff-box"><div class="ff-lbl">近 5 日累计</div><b style="color:{_ff_col(fund_flow['sum_5'])};">{fund_flow['sum_5']:+.2f}亿</b></div>
             <div class="ff-box"><div class="ff-lbl">近 10 日累计</div><b style="color:{_ff_col(fund_flow['sum_10'])};">{fund_flow['sum_10']:+.2f}亿</b></div>
             <div class="ff-box"><div class="ff-lbl">近 20 日累计</div><b style="color:{_ff_col(fund_flow['sum_20'])};">{fund_flow['sum_20']:+.2f}亿</b></div>
           </div>
+        </div>
+        """
+    else:
+        ff_err = fund_flow.get("error") or fund_flow.get("summary_line") or "暂不可用"
+        ff_html = f"""
+        <div class="py-quant-card" style="border-color:#64748b;">
+          <div class="py-quant-title" style="color:#94a3b8;">💰 主力资金净流入（暂未获取到）</div>
+          <div style="font-size:0.8rem;color:#fca5a5;">原因：{ff_err}</div>
         </div>
         """
 
@@ -1061,7 +1138,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v760")
+    base_key = (ts_code, freq, "v761")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1134,7 +1211,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v760")
+    cache_key = (ts_code, days, freq, anchor.strip(), "v761")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1154,7 +1231,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     obv = analyze_obv_joint(df, dow.get("pivots", []))
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info)
     idx_bench = idx_future.result() if idx_future else {"ok": False, "desc": "分钟级无大盘对照"}
-    fund_flow = ff_future.result() if ff_future else {"ok": False, "summary_line": "分钟级无资金流向统计", "prompt_block": ""}
+    fund_flow = ff_future.result() if ff_future else {"ok": False, "error": "分钟级无资金流向统计", "summary_line": "分钟级无资金流向统计", "prompt_block": ""}
 
     quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, fund_flow)
     latest_bar = {k: (None if pd.isna(v) else v) for k, v in df.iloc[-1].to_dict().items()}
@@ -1302,7 +1379,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6</title>
+<title>A股研判终端 v7.6.1</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1378,7 +1455,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6 主力资金+证据评分版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.1 多源主力资金版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
