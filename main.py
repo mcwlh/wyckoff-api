@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.8")
+app = FastAPI(title="A股研判终端", version="7.7.0-emotion")
 
 app.add_middleware(
     CORSMiddleware,
@@ -28,7 +28,7 @@ TUSHARE_TOKEN = os.getenv("TUSHARE_TOKEN", "")
 ZHIPU_API_KEY = os.getenv("ZHIPU_API_KEY", "")
 LLM_API_KEY = os.getenv("LLM_API_KEY", "") or ZHIPU_API_KEY
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://open.bigmodel.cn/api/paas/v4/chat/completions")
-LLM_MODEL = os.getenv("LLM_MODEL", "glm-4.7-flash")
+LLM_MODEL = os.getenv("LLM_MODEL", "glm-4.7-flashx")
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 HTTP_SESSION = requests.Session()
@@ -48,6 +48,7 @@ BS_LOCK = threading.Lock()
 FETCH_POOL = ThreadPoolExecutor(max_workers=12)
 
 BJ_TZ = timezone(timedelta(hours=8))
+MODE_LABELS = {"emotion": "强势情绪模式", "steady": "稳健波段模式"}
 
 def get_beijing_now() -> datetime:
     return datetime.now(BJ_TZ)
@@ -66,7 +67,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.8",
+        "version": "7.7.0-emotion",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -662,20 +663,100 @@ def analyze_obv_joint(df: pd.DataFrame, dow_pivots: List[Dict[str, Any]]) -> Dic
 
     return {"score": score, "verdict": verdict, "swing_div": swing_div, "obv_slope": obv_slope, "above_obv_ma": above_obv_ma, "vol_trend": vol_trend, "prompt_block": prompt_block}
 
-def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info) -> Dict[str, Any]:
+def evaluate_leader_profile(df: pd.DataFrame, freq: str, zt_zb_stats: Dict[str, Any], rs_info: Dict[str, Any], idx_bench: Dict[str, Any]) -> Dict[str, Any]:
+    """Phase 1 纯内存龙头基因检验与掉队熔断（零新增网络请求）"""
+    if freq != "d" or len(df) < 25:
+        return {
+            "score": 0, "tier": "非日线/样本不足", "tier_code": "none",
+            "degraded": False, "degrade_reasons": [], "rr_relaxed": False,
+            "avg_amt_5d_yi": 0.0, "summary": "分钟级或样本不足，不启用龙头基因检验"
+        }
+
+    closes = df["close"].values
+    amounts = df["amount"].values if "amount" in df.columns else (closes * df["vol"].values)
+
+    zt_c = int(zt_zb_stats.get("zt_count", 0))
+    zb_c = int(zt_zb_stats.get("zb_count", 0))
+    touch_c = int(zt_zb_stats.get("touch_count", 0))
+    act_score = min(35, zt_c * 9 + touch_c * 2)
+
+    rs_5d = float(rs_info.get("rs_5d", 0.0)) if rs_info.get("ok") else 0.0
+    rs_20d = float(rs_info.get("rs_20d", 0.0)) if rs_info.get("ok") else 0.0
+    rs_score = max(-15, min(25, int(round(rs_5d * 1.5 + rs_20d * 0.5))))
+
+    recent_20_ret = float((closes[-1] / closes[-21] - 1.0) * 100.0) if len(closes) >= 21 else 0.0
+    anti_drop = 10 if (float(idx_bench.get("pct_5d", 0.0)) < -1.5 and rs_5d > 2.0) else 0
+
+    avg_amt_5d_yi = float(np.mean(amounts[-5:])) / 1e8 if len(amounts) >= 5 else 0.0
+    liq_score = 15 if avg_amt_5d_yi >= 8.0 else (10 if avg_amt_5d_yi >= 3.0 else (4 if avg_amt_5d_yi >= 1.0 else -8))
+
+    last_pct = float(df.iloc[-1]["pct_chg"])
+    prev_pct = float(df.iloc[-2]["pct_chg"]) if len(df) >= 2 else 0.0
+    prev_high = float(df.iloc[-2]["high"]) if len(df) >= 2 else 0.0
+    prev_prev_c = float(df.iloc[-3]["close"]) if len(df) >= 3 else prev_high
+    was_zt_yesterday = (prev_prev_c > 0 and (prev_high - prev_prev_c) / prev_prev_c * 100.0 >= 9.85 and prev_pct < 9.85)
+
+    obv_vals = df["obv"].values
+    obv_2d_down = (len(obv_vals) >= 3 and obv_vals[-1] < obv_vals[-2] < obv_vals[-3])
+    rs_2d_weak = (len(closes) >= 3 and last_pct < float(idx_bench.get("pct_1d", 0.0)) and prev_pct < 0)
+
+    degrade_reasons = []
+    if was_zt_yesterday and last_pct < 5.0:
+        degrade_reasons.append("断板次日未能强力反包(<5%)")
+    if obv_2d_down and rs_2d_weak:
+        degrade_reasons.append("连续2日弱于大盘且OBV代理持续流出")
+
+    degraded = len(degrade_reasons) > 0
+    raw_leader = act_score + rs_score + anti_drop + liq_score - (25 if degraded else 0)
+    score = max(0, min(100, raw_leader))
+
+    if degraded and (zt_c >= 1 or recent_20_ret >= 15.0):
+        tier, tier_code = "曾龙头/掉队熔断", "degraded"
+    elif score >= 65 and zt_c >= 2 and avg_amt_5d_yi >= 3.0:
+        tier, tier_code = "卡位/主升龙头", "leader"
+    elif score >= 42 and touch_c >= 1:
+        tier, tier_code = "身位/补涨梯队", "follower"
+    else:
+        tier, tier_code = "常规/非龙头", "normal"
+
+    rr_relaxed = (tier_code in ("leader", "follower")) and (not degraded)
+    summary = (
+        f"龙头基因{score}分[{tier}] · 近30日封{zt_c}/炸{zb_c} · 5日均额{avg_amt_5d_yi:.1f}亿"
+        + (f" · 🛑熔断({'；'.join(degrade_reasons)})" if degraded else "")
+    )
+    return {
+        "score": score, "tier": tier, "tier_code": tier_code,
+        "degraded": degraded, "degrade_reasons": degrade_reasons,
+        "rr_relaxed": rr_relaxed, "avg_amt_5d_yi": round(avg_amt_5d_yi, 2),
+        "summary": summary
+    }
+
+def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: str = "emotion", leader: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    mode = mode if mode in MODE_LABELS else "emotion"
+    leader = leader or {"degraded": False, "rr_relaxed": False, "tier": "常规/非龙头", "degrade_reasons": []}
+    is_emotion = (mode == "emotion")
+    degraded = bool(leader.get("degraded"))
+
     raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"]
     pos_score = (8 if core_obs["above_niuxiong"] else -8) + (6 if core_obs["juece_info"]["is_above"] else -6)
     gross_score = raw_sum + pos_score
 
     conflicts, penalty = [], 0
     if dow["score"] >= 8 and obv["score"] <= -10:
-        conflicts.append({"reason": "道氏多头结构 vs OBV摆动顶背离/资金流出（防虚拉诱多）", "penalty": -18}); penalty += 18
+        if is_emotion and not degraded:
+            conflicts.append({"reason": "情绪模式：道氏多头 vs OBV短期背离（按分歧换手观察，降级扣分）", "penalty": -8}); penalty += 8
+        else:
+            conflicts.append({"reason": "道氏多头结构 vs OBV摆动顶背离/资金流出（防虚拉诱多）", "penalty": -18}); penalty += 18
     if dow["score"] <= -8 and obv["score"] >= 10:
         conflicts.append({"reason": "道氏偏空破位 vs OBV底背离/资金暗吸（左侧博弈分歧）", "penalty": -12}); penalty += 12
     if wave["score"] >= 8 and wyckoff["score"] <= -10:
         conflicts.append({"reason": "波浪候选偏多 vs 威科夫区间出现UT/SOW确认偏空", "penalty": -15}); penalty += 15
     if core_obs["above_niuxiong"] and not core_obs["juece_info"]["is_above"]:
-        conflicts.append({"reason": "站上牛熊线但受制于顶格量决策线下方（套牢盘压制）", "penalty": -8}); penalty += 8
+        pen = -4 if (is_emotion and not degraded) else -8
+        conflicts.append({"reason": "站上牛熊线但受制于顶格量决策线下方（套牢盘压制）", "penalty": pen}); penalty += abs(pen)
+    if degraded:
+        reasons_txt = "；".join(leader.get("degrade_reasons", [])) or "触发掉队条件"
+        conflicts.append({"reason": f"🛑 龙头身份降级熔断（{reasons_txt}）", "penalty": -15}); penalty += 15
 
     net_score = max(-100, gross_score - penalty) if gross_score > 0 else (min(100, gross_score + penalty) if gross_score < 0 else 0)
     if net_score >= 30: bias_label = "🟢 多头共振占优（右侧进攻/逢回踩低吸）"
@@ -688,7 +769,6 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info) -> Dic
     cur_c = core_obs["cur_close"]
     inval_price = min(def_p, ns_p) if cur_c >= def_p else ns_p
 
-    # 盈亏比 (R/R) 硬计算
     upside = round(nr_p - cur_c, 2)
     downside = round(cur_c - inval_price, 2)
     if upside > 0 and downside > 0:
@@ -697,6 +777,8 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info) -> Dic
             rr_label = f"✅ 优秀 ({rr_ratio:.2f}:1 · 盈{upside:.2f}/亏{downside:.2f})"
         elif rr_ratio >= 1.5:
             rr_label = f"🟡 合理 ({rr_ratio:.2f}:1 · 盈{upside:.2f}/亏{downside:.2f})"
+        elif is_emotion and leader.get("rr_relaxed"):
+            rr_label = f"🟡 情绪溢价博弈 ({rr_ratio:.2f}:1 · 严盯承接与板底)"
         else:
             rr_label = f"⚠️ 偏低 ({rr_ratio:.2f}:1 · 只宜低吸不追高)"
     elif upside <= 0:
@@ -709,6 +791,7 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info) -> Dic
     invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
 
     return {
+        "mode": mode, "mode_label": MODE_LABELS[mode],
         "gross_score": gross_score, "penalty": penalty, "net_score": net_score,
         "pos_score": pos_score, "bias_label": bias_label, "conflicts": conflicts,
         "bull_scenario": bull_scenario, "bear_scenario": bear_scenario,
@@ -724,7 +807,7 @@ def _judge_hit(net_score: int, actual_pct: float) -> str:
     else:
         return "⚪ 观望期(中性分歧)"
 
-def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "") -> List[Dict[str, Any]]:
+def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
     trough_pct = 45.0 if freq == "d" else 12.0
     latest_close = float(df.iloc[-1]["close"])
     recaps = []
@@ -741,7 +824,7 @@ def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str 
         dow_s = analyze_dow_structure(sub_df, freq=freq)
         wav_s = analyze_elliott_candidates(sub_df, freq=freq)
         obv_s = analyze_obv_joint(sub_df, dow_s.get("pivots", []))
-        syn_s = compute_synthesis_engine(wyk_s, dow_s, wav_s, obv_s, core_s, pct_s)
+        syn_s = compute_synthesis_engine(wyk_s, dow_s, wav_s, obv_s, core_s, pct_s, mode=mode, leader=None)
 
         next_c = float(df.iloc[-offset + 1]["close"])
         next_pct = round((next_c - c_then) / c_then * 100.0, 2) if c_then > 0 else 0.0
@@ -758,7 +841,6 @@ def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str 
     return recaps
 
 def compute_recent_winrate_fast(df: pd.DataFrame, window: int = 60, horizon: int = 5) -> Dict[str, Any]:
-    """向量化轻量统计近60日核心趋势偏多信号（牛熊线上+OBV站上10日均线+均线分>=50）后5日胜率"""
     if len(df) < window + horizon + 5:
         return {"ok": False, "summary": "历史样本不足"}
     sub = df.tail(window + horizon).reset_index(drop=True)
@@ -838,7 +920,7 @@ def fmt_diff_pct(latest_close: float, target_price: float) -> str:
     return f"{'高于支撑' if diff >= 0 else '距压力差'}{sign}{diff:.2f}%"
 
 def compute_pct_levels(df: pd.DataFrame, anchor_input: str = "", trough_pct: float = 45.0) -> Dict[str, Any]:
-    lows, highs, closes = df["low"].values, df["high"].values, df["close"].values
+    lows, closes = df["low"].values, df["close"].values
     dates = df["trade_date"].astype(str).values
     n = len(df)
     latest_close = round(float(closes[-1]), 2)
@@ -970,7 +1052,8 @@ def compute_zt_zb_stats(df: pd.DataFrame, freq: str = "d", window: int = 30) -> 
     touch_count = zt_count + zb_count
     return {"zt_count": zt_count, "zb_count": zb_count, "touch_count": touch_count, "summary": f"近{window}日涨停{touch_count}次(封{zt_count}/炸{zb_count})"}
 
-def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps=None, winrate_info=None, rs_info=None) -> str:
+def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps=None, winrate_info=None, rs_info=None, leader=None) -> str:
+    leader = leader or {"summary": "未启用", "degraded": False}
     ev_items = "".join([
         f"<div class='ev-row'><b>{e['date']} {e['type']}</b> · {e['detail']} → <span class='ev-conf'>{e['confirm']}</span></div>"
         for e in wyckoff.get("events", [])
@@ -1033,11 +1116,12 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     return f"""
     <div class="syn-card">
       <div class="syn-head">
-        <span>⚖️ 综合证据强度评分 & 冲突惩罚看板</span>
+        <span>⚖️ 综合证据强度评分 & 冲突惩罚看板（{syn['mode_label']}）</span>
         <span class="syn-score">净分 <b>{syn['net_score']:+d}</b> / 100（毛分 {syn['gross_score']:+d} · 冲突扣 -{syn['penalty']}）</span>
       </div>
       <div class="syn-bias">{syn['bias_label']}</div>
       <div class="rr-bar">
+        <span>👑 <b>龙头检验：</b>{leader['summary']}</span>
         <span>🎯 <b>盈亏比(R/R)：</b>{syn['rr_label']}</span>
         <span>📊 <b>历史规律：</b>{wr_txt}</span>
         <span>🧭 <b>大盘强弱：</b>{rs_txt}</span>
@@ -1094,7 +1178,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v768")
+    base_key = (ts_code, freq, "v770")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1163,11 +1247,12 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
     return df, source, is_rt
 
 @app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = ""):
+def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = "", mode: str = "emotion"):
+    mode = mode if mode in MODE_LABELS else "emotion"
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v768")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v770")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1184,26 +1269,28 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     dow = analyze_dow_structure(df, freq=freq)
     wave = analyze_elliott_candidates(df, freq=freq)
     obv = analyze_obv_joint(df, dow.get("pivots", []))
-    syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info)
     zt_zb_stats = compute_zt_zb_stats(df, freq=freq, window=30)
     idx_bench = idx_future.result() if idx_future else {"ok": False, "desc": "分钟级无大盘对照"}
-    recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip())
     winrate_info = compute_recent_winrate_fast(df, window=60, horizon=5) if freq == "d" else {"ok": False, "summary": "分钟级不统计"}
     rs_info = compute_relative_strength(df, idx_bench) if freq == "d" else {"ok": False, "summary": "分钟级不统计"}
+    leader = evaluate_leader_profile(df, freq=freq, zt_zb_stats=zt_zb_stats, rs_info=rs_info, idx_bench=idx_bench)
+    syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
+    recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
 
-    quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps, winrate_info, rs_info)
+    quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps, winrate_info, rs_info, leader)
     latest_bar = {k: (None if pd.isna(v) else v) for k, v in df.iloc[-1].to_dict().items()}
-    enhanced_banner = f"{core_obs['ui_core_banner']} ｜ ⚖️ 净证据分:{syn['net_score']:+d}"
+    enhanced_banner = f"{core_obs['ui_core_banner']} ｜ ⚖️ 净证据分:{syn['net_score']:+d} ｜ 👑 {leader['tier']}"
+    degraded_banner = f"🛑 龙头身份降级熔断：{leader['summary']}（已收回情绪模式宽松R/R，禁止沿用前次龙头话术）" if leader["degraded"] else ""
 
     res = {
         "symbol": ts_code, "name": name, "display_title": display_title,
-        "freq": freq, "freq_label": FREQ_LABELS[freq], "data_source": source,
-        "is_realtime_patched": is_rt, "latest_bar": latest_bar,
+        "freq": freq, "freq_label": FREQ_LABELS[freq], "mode": mode, "mode_label": MODE_LABELS[mode],
+        "data_source": source, "is_realtime_patched": is_rt, "latest_bar": latest_bar,
         "pct_info": pct_info, "core_obs": {**core_obs, "ui_core_banner": enhanced_banner},
-        "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "syn": syn,
+        "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "leader": leader, "syn": syn,
         "zt_zb_stats": zt_zb_stats, "idx_bench": idx_bench,
         "recaps": recaps, "winrate_info": winrate_info, "rs_info": rs_info,
-        "quant_tables_html": quant_tables_html
+        "degraded_banner": degraded_banner, "quant_tables_html": quant_tables_html
     }
     MARKET_CACHE[cache_key] = (now_ts, res)
     return res
@@ -1239,33 +1326,35 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 1024) -> Genera
                 continue
 
 CONCISE_SYNTHESIS_PROMPT = """【精炼实战解读规范（320–450字，拒绝堆砌数据）】
-页面下方已由 Python 精确渲染《综合证据强度评分、冲突惩罚、盈亏比、回溯验证、历史胜率、四维模块证据卡与台阶线位》，同时前端正在直连东方财富主力资金卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
-【反锚定铁律】：历史记忆仅用于核验上次的触发/失效条件是否兑现。**一切判断必须以最新K线和当前硬数据为准**；若最新数据与历史结论冲突，请直接推翻历史结论并指出变化原因。
+页面下方已由 Python 精确渲染《综合证据强度评分、龙头检验、冲突惩罚、盈亏比、回溯验证、历史胜率、四维模块证据卡与台阶线位》，同时前端正在直连东方财富主力资金卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
+【反锚定铁律】：历史记忆仅用于核验上次的触发/失效条件是否兑现。**一切判断必须以最新K线和当前硬数据为准**；若发生“身份降级/熔断”或最新数据与历史结论冲突，必须直接推翻历史结论并指出变化原因。
 请直接用实战操盘手口吻输出 3 点精炼点评：
-1. **核心矛盾与裁决**：一针见血指出当前最大的共振点或冲突点（结合净分、近2日回溯是否准确、量价与OBV是否一致；若有历史记忆，顺带点评上次判断兑现情况）。
-2. **关键攻防与仓位建议**：结合盈亏比(R/R)、大盘强弱与近60日胜率，明确给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议及分批节奏。
-3. **盯盘执行锚点**：只写最核心的 1 个右侧确认价、1 个低吸参考价和 1 个绝对失效止损价（严格遵守：低于现价才是支撑，高于现价才是压力）。"""
+1. **卡位与核心矛盾**：明确龙头身份是否保住、最大共振或冲突点（结合净分、熔断状态、近2日回溯与历史记忆兑现情况）。
+2. **模式匹配与仓位建议**：结合当前风偏模式（强势情绪/稳健波段）、盈亏比与大盘强弱，给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议。
+3. **盯盘执行锚点**：给出 1 个右侧确认价、1 个低吸参考价和 1 个绝对失效止损价（严格遵守：低于现价才是支撑，高于现价才是压力）。"""
 
 class AnalyzeReq(BaseModel):
     symbol: str
     days: int = 120
     freq: str = "d"
+    mode: str = "emotion"
     anchor: str = ""
     question: str = ""
     code: str = ""
     memory_summary: str = ""
 
 def _build_ctx(req: AnalyzeReq) -> tuple:
-    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
-    lb, syn = data["latest_bar"], data["syn"]
+    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
+    lb, syn, leader = data["latest_bar"], data["syn"], data["leader"]
     recap_txt = " ｜ ".join([
         f"{r['label']}({r['date']})净分{r['net_score']:+d}→次日实际{r['next_pct']:+.2f}%({r['hit_next']})"
         for r in data.get("recaps", [])
     ]) or "样本不足"
     mem_block = f"\n【历史记忆(仅供核验，防锚定)】{req.memory_summary.strip()}" if req.memory_summary.strip() else ""
 
-    init_prompt = f"""标的：**{data['display_title']}**（前复权 {lb['trade_date']} 收 **{lb['close']}元**, {lb['pct_chg']}%）
+    init_prompt = f"""标的：**{data['display_title']}**（前复权 {lb['trade_date']} 收 **{lb['close']}元**, {lb['pct_chg']}%）｜ 模式：{syn['mode_label']}
 综合评分：净分 {syn['net_score']:+d}（毛分 {syn['gross_score']:+d}，冲突惩罚 -{syn['penalty']}）｜ {syn['bias_label']}
+龙头检验：{leader['summary']}
 盈亏比与大盘：{syn['rr_label']} ｜ {data['idx_bench'].get('desc', '')} ｜ {data['rs_info']['summary']}
 【历史胜率与涨停】{data['winrate_info']['summary']} ｜ {data['zt_zb_stats']['summary']}
 【近2日回溯验证】{recap_txt}{mem_block}
@@ -1276,11 +1365,11 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
 【台阶线与指标】{data['pct_info']['prompt_block']} ｜ {data['core_obs']['prompt_text']}
 【冲突原因】{'；'.join([c['reason'] for c in syn['conflicts']]) if syn['conflicts'] else '无显著冲突'}
 【多空情景】多:{syn['bull_scenario']} ｜ 空:{syn['bear_scenario']} ｜ 失效:{syn['invalidation']}
-用户关注：{req.question or '请给出精炼冲突裁决与买卖执行要点'}
+用户关注：{req.question or '请给出精炼卡位审计与买卖执行要点'}
 
 {CONCISE_SYNTHESIS_PROMPT}"""
     msgs = [
-        {"role": "system", "content": "你是A股实战派量化操盘手。页面已渲染全部模块化证据卡与关键位，你只输出320-450字精炼实战裁决，不画表格、不重复抄数字、不被历史记忆锚定。"},
+        {"role": "system", "content": "你是A股强势情绪与量化风控操盘手。页面已渲染全部模块化证据卡与熔断横幅，你只输出320-450字精炼实战裁决，不画表格、不重复抄数字、不被历史记忆锚定。"},
         {"role": "user", "content": init_prompt}
     ]
     return data, init_prompt, msgs
@@ -1291,10 +1380,21 @@ def analyze_stock_stream(req: AnalyzeReq):
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     data, init_prompt, msgs = _build_ctx(req)
-    lb = data["latest_bar"]
-    syn = data["syn"]
+    lb, syn, leader = data["latest_bar"], data["syn"], data["leader"]
     def gen():
-        yield f"data: {json.dumps({'type':'meta','symbol':data['symbol'],'display_title':data['display_title'],'freq':req.freq,'data_source':data['data_source'],'latest_date':str(lb['trade_date']),'latest_close':lb['close'],'net_score':syn['net_score'],'inval_price':syn['inval_price'],'bias_short':syn['bias_label'].split('（')[0],'zt_zb_summary':data['zt_zb_stats']['summary'],'pct_banner':data['pct_info']['ui_banner'],'core_banner':data['core_obs']['ui_core_banner'],'quant_tables_html':data['quant_tables_html'],'init_prompt':init_prompt,'data_elapsed_sec':round(time.time()-t0,2)}, ensure_ascii=False)}\n\n"
+        meta_payload = {
+            "type": "meta", "symbol": data["symbol"], "display_title": data["display_title"],
+            "freq": req.freq, "mode": data["mode"], "mode_label": data["mode_label"],
+            "tier": leader["tier"], "tier_code": leader["tier_code"], "degraded": leader["degraded"],
+            "degraded_banner": data["degraded_banner"],
+            "data_source": data["data_source"], "latest_date": str(lb["trade_date"]),
+            "latest_close": lb["close"], "net_score": syn["net_score"], "inval_price": syn["inval_price"],
+            "bias_short": syn["bias_label"].split("（")[0], "zt_zb_summary": data["zt_zb_stats"]["summary"],
+            "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
+            "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
+            "data_elapsed_sec": round(time.time() - t0, 2)
+        }
+        yield f"data: {json.dumps(meta_payload, ensure_ascii=False)}\n\n"
         full = []
         try:
             for tok in stream_llm(msgs, max_tokens=1024):
@@ -1316,9 +1416,10 @@ def analyze_stock(req: AnalyzeReq):
     ans = call_llm(msgs, max_tokens=1024)
     return {
         "symbol": data["symbol"], "display_title": data["display_title"], "freq": req.freq,
-        "data_source": data["data_source"], "latest_date": str(lb["trade_date"]),
-        "latest_close": lb["close"], "zt_zb_summary": data["zt_zb_stats"]["summary"],
-        "pct_banner": data["pct_info"]["ui_banner"],
+        "mode": data["mode"], "mode_label": data["mode_label"], "leader": data["leader"],
+        "degraded_banner": data["degraded_banner"], "data_source": data["data_source"],
+        "latest_date": str(lb["trade_date"]), "latest_close": lb["close"],
+        "zt_zb_summary": data["zt_zb_stats"]["summary"], "pct_banner": data["pct_info"]["ui_banner"],
         "core_banner": data["core_obs"]["ui_core_banner"], "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
     }
@@ -1327,6 +1428,7 @@ class ChatReq(BaseModel):
     symbol: str
     days: int = 120
     freq: str = "d"
+    mode: str = "emotion"
     anchor: str = ""
     code: str = ""
     em_ff_summary: str = ""
@@ -1337,12 +1439,13 @@ def chat_followup(req: ChatReq):
     t0 = time.time()
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
-    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor)
+    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
     patched = [dict(m) for m in req.messages]
     if patched and patched[-1]["role"] == "user":
         em_part = f"，东方财富主力资金:{req.em_ff_summary}" if req.em_ff_summary else ""
-        patched[-1]["content"] += f"\n\n【最新状态】净证据分{d['syn']['net_score']:+d}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
-    reply = call_llm([{"role": "system", "content": "你是A股实战派操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + patched, max_tokens=600)
+        deg_part = "，⚠️已触发龙头掉队熔断" if d["leader"]["degraded"] else ""
+        patched[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
+    reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + patched, max_tokens=600)
     return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "quant_tables_html": d["quant_tables_html"]}
 
 @app.get("/", response_class=HTMLResponse)
@@ -1352,15 +1455,15 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6.8</title>
+<title>A股研判终端 v7.7.0</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
   h1 { color: #38bdf8; font-size: 1.15rem; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
   .card { background: #1e293b; padding: 12px; border-radius: 10px; margin-bottom: 12px; }
-  .control-grid { display: grid; grid-template-columns: 135px 1fr 140px 135px; gap: 8px; margin-bottom: 8px; }
+  .control-grid { display: grid; grid-template-columns: 120px 1fr 145px 120px 115px; gap: 8px; margin-bottom: 8px; }
   .sub-inputs { display: grid; grid-template-columns: 230px 1fr; gap: 8px; }
-  input, select, button { min-height: 40px; padding: 7px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 15px; width: 100%; }
+  input, select, button { min-height: 40px; padding: 7px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 14.5px; width: 100%; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; }
   button:disabled { background: #475569; opacity: 0.75; }
   .btn-sec { background: #334155; font-weight: normal; font-size: 0.84rem; min-height: 36px; width: auto; }
@@ -1368,11 +1471,12 @@ def index_page():
   .meta { font-size: 0.88rem; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #334155; flex-wrap: wrap; }
   #meta-text { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }
   .m-title { color: #f8fafc; font-size: 1.02rem; font-weight: 700; }
-  .m-price { color: #fbbf24; font-size: 0.98rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.4); padding: 1px 7px; border-radius: 5px; }
+  .m-price { color: #fbbf44; font-size: 0.98rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.4); padding: 1px 7px; border-radius: 5px; }
   .m-zt { color: #fca5a5; font-weight: 700; background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.45); padding: 1px 7px; border-radius: 5px; font-size: 0.84rem; }
   .m-dim { color: #94a3b8; font-size: 0.8rem; }
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
   .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
+  .deg-banner { display: none; background: rgba(153,27,27,0.35); border: 1px solid #ef4444; color: #fecaca; padding: 7px 10px; border-radius: 6px; font-size: 0.83rem; font-weight: bold; margin-top: 6px; }
   .mem-bar { display: none; background: rgba(30, 58, 138, 0.25); border: 1px solid #3b82f6; border-radius: 6px; padding: 5px 10px; font-size: 0.78rem; color: #bfdbfe; margin-top: 6px; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
 
   .syn-card { background: #162032; border: 1px solid #2563eb; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
@@ -1428,30 +1532,34 @@ def index_page():
   }
   #back-top-btn.show { opacity: 1; pointer-events: auto; }
 
-  @media (max-width: 720px) {
+  @media (max-width: 780px) {
     .control-grid, .sub-inputs, .mod-grid, .scen-grid { grid-template-columns: 1fr; }
     .ff-grid { grid-template-columns: repeat(2, 1fr) !important; }
   }
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.8 · FlashX 记忆回溯版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.0 · 情绪龙头熔断版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
       <select id="timeframe">
-        <option value="d:120" selected>日线 · 近120交易日（推荐）</option>
+        <option value="d:120" selected>日线 · 近120交易日</option>
         <option value="d:60">日线 · 近60交易日</option>
         <option value="d:250">日线 · 近250交易日</option>
         <option value="60:80">60分钟线 · 近80根</option>
         <option value="30:80">30分钟线 · 近80根</option>
+      </select>
+      <select id="mode">
+        <option value="emotion" selected>🔥 强势情绪模式</option>
+        <option value="steady">🛡️ 稳健波段模式</option>
       </select>
       <input id="code" type="password" placeholder="访问密码">
       <button id="btn" onclick="startAnalysis()">开始研判</button>
     </div>
     <div class="sub-inputs">
       <input id="anchor" type="text" placeholder="可选覆盖波谷低价: 20260409 或 低价">
-      <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看回踩还是破位？）">
+      <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看卡位还是破位？）">
     </div>
     <div id="hist-bar" style="margin-top:8px;display:none;align-items:center;gap:6px;flex-wrap:wrap;">
       <span style="font-size:0.78rem;color:#94a3b8;">🕒 最近查询：</span>
@@ -1471,6 +1579,7 @@ def index_page():
 
   <div id="status-wrap" class="status-wrap">
     <div class="meta"><span id="meta-text"></span><button class="btn-sec" onclick="clearView()">清空</button></div>
+    <div id="deg-banner" class="deg-banner"></div>
     <div id="pct-ruler" class="pct-ruler"></div>
     <div id="core-ruler" class="core-ruler"></div>
     <div id="mem-bar" class="mem-bar">
@@ -1492,7 +1601,7 @@ def index_page():
   </div>
 
 <script>
-let chatHistory = [], currentSymbol = "", currentFreq = "d", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
+let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
 window.addEventListener('scroll', () => {
@@ -1526,14 +1635,13 @@ function stopProgress(hide = true) {
   if (hide) document.getElementById('progress-wrap').style.display = 'none';
 }
 
-// 历史查询快捷栏
 const HIST_KEY = 'wyckoff_hist_v1';
 function loadHist() {
   try { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { return []; }
 }
-function saveHist(symbol, displayTitle, timeframe, anchor) {
+function saveHist(symbol, displayTitle, timeframe, anchor, mode) {
   let list = loadHist().filter(x => !(x.symbol === symbol && x.timeframe === timeframe));
-  list.unshift({ symbol, title: displayTitle || symbol, timeframe, anchor: anchor || '' });
+  list.unshift({ symbol, title: displayTitle || symbol, timeframe, anchor: anchor || '', mode: mode || 'emotion' });
   if (list.length > 50) list = list.slice(0, 50);
   localStorage.setItem(HIST_KEY, JSON.stringify(list));
   renderHist();
@@ -1549,17 +1657,17 @@ function renderHist() {
   if (!list.length) { bar.style.display = 'none'; return; }
   bar.style.display = 'flex';
   box.innerHTML = list.map(item =>
-    `<button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}')">${item.title}</button>`
+    `<button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}','${item.mode || 'emotion'}')">${item.title}</button>`
   ).join('');
 }
-function quickRun(sym, tf, anc) {
+function quickRun(sym, tf, anc, mode) {
   document.getElementById('symbol').value = sym;
   document.getElementById('timeframe').value = tf;
   document.getElementById('anchor').value = anc || '';
+  document.getElementById('mode').value = mode || 'emotion';
   startAnalysis();
 }
 
-// 单股轻量结构化记忆（localStorage，14天TTL，最多保留3条）
 const MEM_KEY = 'wyckoff_mem_v1';
 function loadAllMem() {
   try { return JSON.parse(localStorage.getItem(MEM_KEY) || '{}'); } catch { return {}; }
@@ -1568,12 +1676,12 @@ function getStockMemorySummary(sym) {
   const all = loadAllMem();
   const list = (all[sym] || []).filter(x => Date.now() - (x.ts || 0) < 14 * 86400 * 1000);
   if (!list.length) return '';
-  return list.map(x => `[${x.date} 收${x.close}元, 净分${x.net_score >= 0 ? '+' : ''}${x.net_score}, ${x.bias}, 失效位${x.inval}元]`).join(' → ');
+  return list.map(x => `[${x.date} 收${x.close}元, 净分${x.net_score >= 0 ? '+' : ''}${x.net_score}, ${x.tier || ''}${x.degraded ? '(曾熔断)' : ''}, ${x.bias}, 失效位${x.inval}元]`).join(' → ');
 }
-function saveStockMemory(sym, date, close, netScore, bias, inval) {
+function saveStockMemory(sym, date, close, netScore, bias, inval, tier, degraded) {
   const all = loadAllMem();
   let list = (all[sym] || []).filter(x => x.date !== date && (Date.now() - (x.ts || 0) < 14 * 86400 * 1000));
-  list.push({ ts: Date.now(), date, close: Number(close).toFixed(2), net_score: netScore, bias, inval: Number(inval).toFixed(2) });
+  list.push({ ts: Date.now(), date, close: Number(close).toFixed(2), net_score: netScore, bias, inval: Number(inval).toFixed(2), tier: tier || '', degraded: Boolean(degraded) });
   if (list.length > 3) list = list.slice(-3);
   all[sym] = list;
   localStorage.setItem(MEM_KEY, JSON.stringify(all));
@@ -1614,6 +1722,7 @@ function clearView() {
   document.getElementById('evidence-area').innerHTML = '';
   document.getElementById('chat-stream').innerHTML = '';
   document.getElementById('status-wrap').style.display = 'none';
+  document.getElementById('deg-banner').style.display = 'none';
   document.getElementById('mem-bar').style.display = 'none';
   setChat(false);
   stopProgress(true);
@@ -1717,6 +1826,7 @@ async function startAnalysis() {
   const symbol = document.getElementById('symbol').value.trim();
   const [freq, daysStr] = document.getElementById('timeframe').value.split(':');
   const days = parseInt(daysStr);
+  const mode = document.getElementById('mode').value;
   const anchor = document.getElementById('anchor').value.trim();
   const question = document.getElementById('question').value.trim();
   const code = document.getElementById('code').value.trim();
@@ -1728,14 +1838,15 @@ async function startAnalysis() {
   btn.disabled = true; btn.innerText = '计算与推演中...';
   setChat(false);
   currentEmFFSummary = '';
+  document.getElementById('deg-banner').style.display = 'none';
   document.getElementById('evidence-area').innerHTML = '';
   document.getElementById('chat-stream').innerHTML = '';
-  startProgress('1/3 正在拉取前复权行情、计算指标与回溯...', 25);
+  startProgress('1/3 正在拉取前复权行情、检验龙头基因与回溯...', 25);
 
   try {
     const resp = await fetch('/api/analyze_stream', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({symbol, days, freq, anchor, question, code, memory_summary})
+      body: JSON.stringify({symbol, days, freq, mode, anchor, question, code, memory_summary})
     });
     if (!resp.ok) throw new Error((await resp.json()).detail || '请求失败');
 
@@ -1753,17 +1864,20 @@ async function startAnalysis() {
         if (!blk.trim().startsWith('data:')) continue;
         const p = JSON.parse(blk.trim().slice(5));
         if (p.type === 'meta') {
-          meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentDays = days; currentAnchor = anchor;
+          meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
           document.getElementById('status-wrap').style.display = 'block';
           document.getElementById('meta-text').innerHTML =
             `<span class="m-title">${p.display_title}</span>` +
             `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
             (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
-            `<span class="m-dim">${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
+            `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
+          const degEl = document.getElementById('deg-banner');
+          if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
+          else { degEl.style.display = 'none'; }
           document.getElementById('pct-ruler').innerText = p.pct_banner;
           document.getElementById('core-ruler').innerText = p.core_banner;
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
-          saveHist(p.symbol, p.display_title, freq + ':' + days, anchor);
+          saveHist(p.symbol, p.display_title, freq + ':' + days, anchor, mode);
           renderMemoryBar(p.symbol);
           updateProgress(60, '2/3 指标与回溯已就绪，正在流式推演 & 直连东财资金...');
           loadEastmoneyFFCard(p.symbol, p.freq);
@@ -1778,7 +1892,7 @@ async function startAnalysis() {
         } else if (p.type === 'done') {
           const b = document.getElementById('llm-badge');
           if (b) b.innerText = `✅ 总耗时 ${p.elapsed_sec}s`;
-          if (meta) saveStockMemory(meta.symbol, meta.latest_date, meta.latest_close, meta.net_score, meta.bias_short, meta.inval_price);
+          if (meta) saveStockMemory(meta.symbol, meta.latest_date, meta.latest_close, meta.net_score, meta.bias_short, meta.inval_price, meta.tier, meta.degraded);
           updateProgress(100, `✅ 完成，总耗时 ${p.elapsed_sec}s`);
           setTimeout(() => stopProgress(true), 800);
           chatHistory = [{role:'user', content:meta.init_prompt}, {role:'assistant', content:p.analysis || txt}];
@@ -1808,7 +1922,7 @@ async function sendFollowup() {
     const resp = await fetch('/api/chat', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
-        symbol: currentSymbol, days: currentDays, freq: currentFreq,
+        symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
         anchor: currentAnchor, code: document.getElementById('code').value.trim(),
         em_ff_summary: currentEmFFSummary,
         messages: chatHistory
