@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.4.0")
+app = FastAPI(title="A股研判终端", version="8.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,7 +33,7 @@ ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 
 # 全局 HTTP 连接池复用（减少重复 TCP/TLS 握手耗时）
 HTTP_SESSION = requests.Session()
-_adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
+_adapter = HTTPAdapter(pool_connections=6, pool_maxsize=6, max_retries=1)
 HTTP_SESSION.mount("http://", _adapter)
 HTTP_SESSION.mount("https://", _adapter)
 
@@ -48,7 +48,7 @@ MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
 INDEX_BENCHMARK_CACHE: Dict[str, tuple] = {}
 BS_LOCK = threading.Lock()
-FETCH_POOL = ThreadPoolExecutor(max_workers=12)
+FETCH_POOL = ThreadPoolExecutor(max_workers=4)
 
 BJ_TZ = timezone(timedelta(hours=8))
 
@@ -1347,6 +1347,101 @@ def render_python_quant_tables(
     """
     return html
 
+
+
+def _trim_cache(cache: dict, max_items: int = 24) -> None:
+    """Bound process-local caches to avoid gradual memory growth on 512MB instances."""
+    if len(cache) > max_items:
+        # Dict insertion order is stable; remove oldest inserted entries.
+        for key in list(cache.keys())[:len(cache) - max_items]:
+            cache.pop(key, None)
+
+
+def build_lightweight_market_insights(df: pd.DataFrame) -> Dict[str, Any]:
+    """Low-cost technical context: stage, recent levels, trend alignment and risk plan."""
+    if df is None or df.empty or len(df) < 20:
+        return {"stage": "数据不足", "event": "等待更多K线", "score": 0,
+                "supports": [], "resistances": [], "plan": "至少需要20根有效K线"}
+    work = df.tail(180)
+    close = float(work["close"].iloc[-1])
+    low = float(work["low"].tail(30).min())
+    high = float(work["high"].tail(30).max())
+    ma20 = float(work["close"].rolling(20).mean().iloc[-1])
+    ma50 = float(work["close"].rolling(50).mean().iloc[-1]) if len(work) >= 50 else ma20
+    ma20_prev = float(work["close"].rolling(20).mean().iloc[-6]) if len(work) >= 26 else ma20
+    vol = float(work["vol"].iloc[-1])
+    vol5 = float(work["vol"].rolling(5).mean().iloc[-1] or 0)
+    pct = float(work["pct_chg"].iloc[-1]) if "pct_chg" in work else 0.0
+
+    score = 50
+    score += 15 if close > ma20 else -10
+    score += 15 if ma20 > ma50 else -10
+    score += 10 if ma20 > ma20_prev else -5
+    score += 10 if pct > 0 and vol5 > 0 and vol > vol5 * 1.3 else 0
+    score = max(0, min(100, score))
+    if close > ma20 > ma50 and ma20 > ma20_prev:
+        stage = "偏上升 / 可能处于吸筹后推进阶段"
+    elif close < ma20 < ma50 and ma20 < ma20_prev:
+        stage = "偏下降 / 派发或下跌阶段风险较高"
+    elif abs(close - ma20) / max(close, 0.01) < 0.04:
+        stage = "区间整理 / 供需平衡待突破"
+    else:
+        stage = "趋势转换观察区"
+
+    if vol5 > 0 and vol > vol5 * 1.8 and pct < 0:
+        event = "放量下跌：关注供给增加与支撑失守"
+    elif vol5 > 0 and vol < vol5 * 0.7 and low < float(work["low"].tail(10).min()) * 1.005:
+        event = "缩量试探低位：需等待收复或反转确认"
+    elif vol5 > 0 and vol > vol5 * 1.5 and pct > 2:
+        event = "放量上攻：观察突破是否有效、后续能否守住"
+    elif close > high * 0.995:
+        event = "接近30根K线区间上沿，留意突破确认"
+    else:
+        event = "暂未出现强确认事件，继续观察量价与关键位"
+
+    # Keep levels simple and grounded in recent observed bars.
+    supports = sorted({round(low, 2), round(float(work["low"].tail(10).min()), 2)})
+    resistances = sorted({round(high, 2), round(float(work["high"].tail(10).max()), 2)})
+    stop = round(low * 0.97, 2)
+    risk_pct = round((close - stop) / close * 100, 2) if close > 0 else 0
+    plan = (f"观察价 {close:.2f}；近30根区间支撑约 {low:.2f}、压力约 {high:.2f}。"
+            f"若突破压力需放量并收盘确认；跌破支撑应重新评估。参考风险线 {stop:.2f} "
+            f"(约-{risk_pct:.1f}%)，不是个性化投资建议。")
+    return {"stage": stage, "event": event, "score": score,
+            "supports": supports, "resistances": resistances, "plan": plan,
+            "close": round(close, 2), "ma20": round(ma20, 2), "ma50": round(ma50, 2)}
+
+
+def run_light_backtest(df: pd.DataFrame, max_bars: int = 800) -> Dict[str, Any]:
+    """On-demand, capped SMA trend-following test. No parameter sweep or parallel jobs."""
+    if df is None or df.empty or len(df) < 60:
+        return {"ok": False, "message": "历史K线不足60根，暂无法回测"}
+    data = df.tail(max(60, min(int(max_bars), 800))).copy()
+    close = pd.to_numeric(data["close"], errors="coerce")
+    ma20 = close.rolling(20).mean()
+    ma50 = close.rolling(50).mean()
+    # Long-only: hold when MA20 > MA50; signal uses previous bar to avoid look-ahead.
+    signal = (ma20 > ma50).shift(1).astype("boolean").fillna(False).astype(float)
+    returns = close.pct_change().fillna(0)
+    strategy_returns = signal * returns
+    equity = (1 + strategy_returns).cumprod()
+    buy_hold = (1 + returns).cumprod()
+    peak = equity.cummax()
+    drawdown = (equity / peak - 1.0)
+    trades = int((signal.diff().fillna(signal.iloc[0]) > 0).sum())
+    wins = int((strategy_returns[signal > 0] > 0).sum())
+    active = int((signal > 0).sum())
+    total_pct = float((equity.iloc[-1] - 1) * 100)
+    bh_pct = float((buy_hold.iloc[-1] - 1) * 100)
+    max_dd = float(drawdown.min() * 100)
+    win_rate = round(wins / max(1, active) * 100, 1)
+    return {"ok": True, "strategy": "20/50日均线趋势策略（多头持有、无做空）",
+            "bars": len(data), "trade_entries": trades, "win_rate": win_rate,
+            "strategy_return_pct": round(total_pct, 2),
+            "buy_hold_return_pct": round(bh_pct, 2),
+            "max_drawdown_pct": round(max_dd, 2),
+            "note": "简化历史统计，未计手续费、滑点、涨跌停及成交约束；不代表未来收益。"}
+
 FREQ_LABELS = {
     "d": "日线",
     "15": "15分钟线",
@@ -1355,7 +1450,7 @@ FREQ_LABELS = {
 }
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v740")
+    base_key = (ts_code, freq, "v800")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1469,6 +1564,22 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
     BASE_DF_CACHE[base_key] = (now_ts, df, source, is_realtime_patched)
     return df, source, is_realtime_patched
 
+
+
+@app.get("/api/backtest")
+def backtest_stock(symbol: str, freq: str = "d", max_bars: int = 800):
+    """Optional historical backtest endpoint; called only when user enables/runs it."""
+    if freq != "d":
+        raise HTTPException(status_code=400, detail="轻量回测目前仅支持日线")
+    try:
+        ts_code, bs_code, sina_code = normalize_code(symbol)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    df, source, _ = _get_or_build_base_df(ts_code, bs_code, sina_code, "d")
+    result = run_light_backtest(df, max_bars=max_bars)
+    result.update({"symbol": ts_code, "data_source": source, "enabled_on_demand": True})
+    return result
+
 @app.get("/api/wyckoff_data")
 def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = ""):
     try:
@@ -1480,7 +1591,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail=f"不支持的周期类型: {freq}")
 
     clean_anchor = anchor.strip()
-    cache_key = (ts_code, days, freq, clean_anchor, "v740")
+    cache_key = (ts_code, days, freq, clean_anchor, "v800")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if cache_key in MARKET_CACHE:
@@ -1514,6 +1625,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
 
     idx_bench = idx_future.result() if idx_future is not None else {"ok": False, "desc": "分钟级分时结构无需大盘对照"}
     deep_signals_block = build_deep_quant_signals(df, pct_info, core_obs, idx_bench, dow_wave)
+    light_insights = build_lightweight_market_insights(df)
 
     # 补充道氏与波浪简报到顶部状态条
     enhanced_core_banner = f"{core_obs['ui_core_banner']}  ｜  🌊 {dow_wave['summary_short']}"
@@ -1553,9 +1665,15 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "dow_wave": dow_wave,
         "pct_info": pct_info,
         "core_obs": core_obs_out,
-        "quant_tables_html": quant_tables_html
+        "quant_tables_html": quant_tables_html,
+        "light_insights": light_insights
     }
     MARKET_CACHE[cache_key] = (now_ts, result)
+    _trim_cache(BASE_DF_CACHE, 8)
+    _trim_cache(HIST_DAY_CACHE, 12)
+    _trim_cache(MARKET_CACHE, 12)
+    _trim_cache(RT_QUOTE_CACHE, 80)
+    _trim_cache(NAME_CACHE, 300)
     return result
 
 def call_llm(messages: List[Dict[str, str]], max_tokens: int = 1150) -> str:
@@ -1921,7 +2039,7 @@ def index_page():
 </head>
 <body>
   <h1>
-    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡全五维定量版 v7.4</small></span>
+    <span>📈 A股研判终端 <small style="font-size:0.75rem;color:#34d399;font-weight:normal;">⚡全五维定量版 v8.0</small></span>
   </h1>
   <div class="card">
     <div class="control-grid">
@@ -1998,7 +2116,7 @@ def index_page():
   <!-- 批量队列看板 -->
   <div id="batch-panel" class="batch-panel">
     <div class="batch-header">
-      <span id="batch-status-text">📦 批量队列（4并发极速执行，点击标签切换对应个股研判）</span>
+      <span id="batch-status-text">📦 批量队列（2并发稳态执行，点击标签切换对应个股研判）</span>
       <button class="btn-sec" style="width:auto;min-height:28px;padding:3px 8px;font-size:0.78rem;" onclick="closeBatchPanel()">关闭队列栏</button>
     </div>
     <div id="batch-pills" class="batch-pills"></div>
@@ -2009,7 +2127,7 @@ def index_page():
     <div class="modal-card">
       <div class="modal-title">
         <span>📥 批量导入股票代码（最多 5 只）</span>
-        <span style="font-size:0.78rem;color:#94a3b8;font-weight:normal;">4并发极速队列 · 自动去重</span>
+        <span style="font-size:0.78rem;color:#94a3b8;font-weight:normal;">2并发稳态队列 · 自动去重</span>
       </div>
       <div style="font-size:0.84rem;color:#cbd5e1;">
         支持直接粘贴代码（换行、空格、逗号分隔，如 <code>600519, 002708, 301287</code>），或上传 <code>.txt</code> / <code>.csv</code> 文件（超出5只自动取前5只）：
@@ -2049,6 +2167,22 @@ def index_page():
     <div id="core-ruler" class="core-ruler" style="display:none;"></div>
   </div>
 
+
+  <div class="card" id="insights-card" style="display:none;margin-top:12px;">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;">
+      <strong style="color:#38bdf8;">🧭 结构、关键位与交易风险提示</strong>
+      <label style="font-size:.85rem;color:#cbd5e1;display:flex;align-items:center;gap:7px;">
+        <input type="checkbox" id="backtest-toggle" onchange="toggleBacktest(this.checked)" style="width:auto;min-height:auto;">
+        启用历史回测
+      </label>
+    </div>
+    <div id="insights-content" style="margin-top:10px;color:#cbd5e1;line-height:1.8;"></div>
+    <div id="backtest-box" style="display:none;margin-top:12px;border-top:1px solid #334155;padding-top:12px;">
+      <button class="btn-sec" style="width:auto;" onclick="runBacktest()">▶ 执行轻量回测（日线最多800根）</button>
+      <div id="backtest-result" style="margin-top:10px;color:#cbd5e1;line-height:1.8;"></div>
+    </div>
+  </div>
+
   <div id="chat-stream"></div>
 
   <div id="chat-bar">
@@ -2061,7 +2195,7 @@ def index_page():
 <script>
 const STORAGE_KEY = 'wyckoff_4d_records_v7';
 const MAX_BATCH_COUNT = 5;
-const BATCH_CONCURRENCY = 4;
+const BATCH_CONCURRENCY = 2;
 
 let chatHistory = [];
 let currentSymbol = "";
@@ -2076,6 +2210,56 @@ let isBatchRunning = false;
 let prefetchTimer = null;
 let lastPrefetchKey = "";
 
+
+let backtestEnabled = false;
+
+function toggleBacktest(enabled) {
+  backtestEnabled = !!enabled;
+  document.getElementById('backtest-box').style.display = backtestEnabled ? 'block' : 'none';
+  document.getElementById('backtest-result').innerHTML = backtestEnabled
+    ? '回测已启用但尚未运行。点击执行后才会请求历史数据并计算，日线最多800根。'
+    : '';
+}
+
+function renderLightInsights(info) {
+  if (!info) return;
+  const card = document.getElementById('insights-card');
+  const content = document.getElementById('insights-content');
+  card.style.display = 'block';
+  content.innerHTML = `
+    <div><b>阶段判断：</b>${escapeHtml(info.stage || '暂无')}</div>
+    <div><b>量价事件：</b>${escapeHtml(info.event || '暂无')}</div>
+    <div><b>趋势评分：</b>${Number(info.score || 0)}/100（技术条件评分，不是胜率）</div>
+    <div><b>均线：</b>MA20 ${info.ma20 ?? '--'} ｜ MA50 ${info.ma50 ?? '--'} ｜ 现价 ${info.close ?? '--'}</div>
+    <div><b>支撑参考：</b>${(info.supports || []).join(' / ') || '--'}　<b>压力参考：</b>${(info.resistances || []).join(' / ') || '--'}</div>
+    <div><b>计划提示：</b>${escapeHtml(info.plan || '')}</div>`;
+}
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[ch]));
+}
+async function runBacktest() {
+  if (!backtestEnabled) return;
+  const symbol = document.getElementById('symbol').value.trim().split('.')[0];
+  const resultEl = document.getElementById('backtest-result');
+  resultEl.innerText = '正在执行轻量回测，请稍候…';
+  try {
+    const resp = await fetch(`/api/backtest?symbol=${encodeURIComponent(symbol)}&freq=d&max_bars=800`);
+    const data = await resp.json();
+    if (!resp.ok) throw new Error(data.detail || '回测请求失败');
+    if (!data.ok) { resultEl.innerText = data.message || '历史数据不足'; return; }
+    resultEl.innerHTML = `
+      <div><b>策略：</b>${escapeHtml(data.strategy)}</div>
+      <div><b>样本K线：</b>${data.bars} ｜ <b>入场次数：</b>${data.trade_entries} ｜ <b>持仓日正收益占比：</b>${data.win_rate}%</div>
+      <div><b>策略累计收益：</b>${data.strategy_return_pct}% ｜ <b>买入持有：</b>${data.buy_hold_return_pct}%</div>
+      <div><b>最大回撤：</b>${data.max_drawdown_pct}%</div>
+      <div style="color:#fbbf24;font-size:.82rem;">${escapeHtml(data.note)}</div>`;
+  } catch (err) {
+    resultEl.innerText = '回测失败：' + (err.message || '未知错误');
+  }
+}
+
 function schedulePrefetch() {
   if (prefetchTimer) clearTimeout(prefetchTimer);
   prefetchTimer = setTimeout(() => {
@@ -2086,7 +2270,8 @@ function schedulePrefetch() {
     const key = `${raw}:${freq}:${daysStr}`;
     if (key === lastPrefetchKey) return;
     lastPrefetchKey = key;
-    fetch(`/api/wyckoff_data?symbol=${encodeURIComponent(raw)}&days=${daysStr}&freq=${encodeURIComponent(freq)}`).catch(() => {});
+    fetch(`/api/wyckoff_data?symbol=${encodeURIComponent(raw)}&days=${daysStr}&freq=${encodeURIComponent(freq)}`)
+      .then(r => r.ok ? r.json() : null).then(d => d && renderLightInsights(d.light_insights)).catch(() => {});
   }, 250);
 }
 
@@ -2155,7 +2340,7 @@ function renderBatchPills() {
   const statusEl = document.getElementById('batch-status-text');
   const doneCnt = batchTasks.filter(t => t.status === 'done' || t.status === 'error').length;
   statusEl.innerText = isBatchRunning
-    ? `📦 批量队列运行中 (${doneCnt}/${batchTasks.length} 完成 · 4并发极速执行)`
+    ? `📦 批量队列运行中 (${doneCnt}/${batchTasks.length} 完成 · 2并发稳态执行)`
     : `✅ 批量队列已完成 (${doneCnt}/${batchTasks.length} · 点击标签查看对应研判)`;
 
   container.innerHTML = batchTasks.map((t, idx) => {
