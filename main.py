@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.6.5")
+app = FastAPI(title="A股研判终端", version="7.6.6")
 
 app.add_middleware(
     CORSMiddleware,
@@ -66,7 +66,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.6.5",
+        "version": "7.6.6",
         "model": LLM_MODEL,
         "trading_time": is_cn_trading_time()
     }
@@ -858,6 +858,46 @@ def build_unified_core_observation(df: pd.DataFrame) -> Dict[str, Any]:
         "juece_info": jc_info, "ui_core_banner": ui_core_banner, "prompt_text": prompt_text
     }
 
+def compute_zt_zb_stats(df: pd.DataFrame, freq: str = "d", window: int = 30) -> Dict[str, Any]:
+    if freq != "d" or len(df) < 2:
+        return {
+            "zt_count": 0, "zb_count": 0, "touch_count": 0,
+            "summary": "分钟级不统计涨跌停"
+        }
+
+    tmp = df.copy()
+    tmp["prev_close"] = tmp["close"].shift(1)
+    sub = tmp.tail(window).dropna(subset=["prev_close"])
+
+    zt_count = 0   # 收盘仍封在10%及以上（封板）
+    zb_count = 0   # 盘中摸到10%但收盘回落（炸板）
+
+    for _, row in sub.iterrows():
+        prev_c = float(row["prev_close"])
+        high_p = float(row["high"])
+        close_p = float(row["close"])
+        if prev_c <= 0:
+            continue
+        # 统一按10%口径（含主板、ST、创业板、科创板摸板），用涨幅百分比规避前复权缩放误差
+        high_pct = (high_p - prev_c) / prev_c * 100.0
+        close_pct = (close_p - prev_c) / prev_c * 100.0
+        touched = high_pct >= 9.85
+        sealed = close_pct >= 9.85
+        if touched:
+            if sealed:
+                zt_count += 1
+            else:
+                zb_count += 1
+
+    touch_count = zt_count + zb_count
+    summary = f"近{window}日涨停{touch_count}次(封{zt_count}/炸{zb_count})"
+    return {
+        "zt_count": zt_count,
+        "zb_count": zb_count,
+        "touch_count": touch_count,
+        "summary": summary
+    }
+
 def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs) -> str:
     ev_items = "".join([
         f"<div class='ev-row'><b>{e['date']} {e['type']}</b> · {e['detail']} → <span class='ev-conf'>{e['confirm']}</span></div>"
@@ -948,7 +988,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v765")
+    base_key = (ts_code, freq, "v766")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1021,7 +1061,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), "v765")
+    cache_key = (ts_code, days, freq, anchor.strip(), "v766")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1039,6 +1079,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     wave = analyze_elliott_candidates(df, freq=freq)
     obv = analyze_obv_joint(df, dow.get("pivots", []))
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info)
+    zt_zb_stats = compute_zt_zb_stats(df, freq=freq, window=30)
     idx_bench = idx_future.result() if idx_future else {"ok": False, "desc": "分钟级无大盘对照"}
 
     quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs)
@@ -1051,6 +1092,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         "is_realtime_patched": is_rt, "latest_bar": latest_bar,
         "pct_info": pct_info, "core_obs": {**core_obs, "ui_core_banner": enhanced_banner},
         "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "syn": syn,
+        "zt_zb_stats": zt_zb_stats,
         "idx_bench": idx_bench,
         "quant_tables_html": quant_tables_html
     }
@@ -1108,6 +1150,7 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
     init_prompt = f"""标的：**{data['display_title']}**（前复权 {lb['trade_date']} 收 **{lb['close']}元**, {lb['pct_chg']}%）
 综合评分：净分 {syn['net_score']:+d}（毛分 {syn['gross_score']:+d}，冲突惩罚 -{syn['penalty']}）｜ {syn['bias_label']}
 大盘对照：{data['idx_bench'].get('desc', '')}
+【涨停炸板】{data['zt_zb_stats']['summary']}
 【威科夫事件链】{data['wyckoff']['prompt_block']}
 【道氏结构演变】{data['dow']['prompt_block']}
 【波浪候选与排除】{data['wave']['prompt_block']}
@@ -1132,7 +1175,7 @@ def analyze_stock_stream(req: AnalyzeReq):
     data, init_prompt, msgs = _build_ctx(req)
     lb = data["latest_bar"]
     def gen():
-        yield f"data: {json.dumps({'type':'meta','symbol':data['symbol'],'display_title':data['display_title'],'freq':req.freq,'data_source':data['data_source'],'latest_date':str(lb['trade_date']),'latest_close':lb['close'],'pct_banner':data['pct_info']['ui_banner'],'core_banner':data['core_obs']['ui_core_banner'],'quant_tables_html':data['quant_tables_html'],'init_prompt':init_prompt,'data_elapsed_sec':round(time.time()-t0,2)}, ensure_ascii=False)}\n\n"
+        yield f"data: {json.dumps({'type':'meta','symbol':data['symbol'],'display_title':data['display_title'],'freq':req.freq,'data_source':data['data_source'],'latest_date':str(lb['trade_date']),'latest_close':lb['close'],'zt_zb_summary':data['zt_zb_stats']['summary'],'pct_banner':data['pct_info']['ui_banner'],'core_banner':data['core_obs']['ui_core_banner'],'quant_tables_html':data['quant_tables_html'],'init_prompt':init_prompt,'data_elapsed_sec':round(time.time()-t0,2)}, ensure_ascii=False)}\n\n"
         full = []
         try:
             for tok in stream_llm(msgs, max_tokens=750):
@@ -1155,7 +1198,8 @@ def analyze_stock(req: AnalyzeReq):
     return {
         "symbol": data["symbol"], "display_title": data["display_title"], "freq": req.freq,
         "data_source": data["data_source"], "latest_date": str(lb["trade_date"]),
-        "latest_close": lb["close"], "pct_banner": data["pct_info"]["ui_banner"],
+        "latest_close": lb["close"], "zt_zb_summary": data["zt_zb_stats"]["summary"],
+        "pct_banner": data["pct_info"]["ui_banner"],
         "core_banner": data["core_obs"]["ui_core_banner"], "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
     }
@@ -1189,7 +1233,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.6.5</title>
+<title>A股研判终端 v7.6.6</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1265,7 +1309,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.5 东财前端直连版</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.6.6 东财前端直连版</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1541,7 +1585,7 @@ async function startAnalysis() {
         if (p.type === 'meta') {
           meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentDays = days; currentAnchor = anchor;
           document.getElementById('status-wrap').style.display = 'block';
-          document.getElementById('meta-text').innerText = `${p.display_title} ｜ ${p.data_source} ｜ ${p.latest_date} 收 ${p.latest_close} ｜ 算表 ${p.data_elapsed_sec}s`;
+          document.getElementById('meta-text').innerText = `${p.display_title} ｜ ${p.data_source} ｜ ${p.latest_date} 现价/收盘 ${Number(p.latest_close).toFixed(2)}元 ｜ ${p.zt_zb_summary || ''} ｜ 算表 ${p.data_elapsed_sec}s`;
           document.getElementById('pct-ruler').innerText = p.pct_banner;
           document.getElementById('core-ruler').innerText = p.core_banner;
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
@@ -1609,3 +1653,4 @@ async function sendFollowup() {
 </script>
 </body>
 </html>"""
+```[cite: 1, 2]
