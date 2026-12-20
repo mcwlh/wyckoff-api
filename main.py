@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.7")
+app = FastAPI(title="A股研判终端", version="7.7.8")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.7",
+        "version": "7.7.8",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v777")
+    base_key = (ts_code, freq, "v778")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v777")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v778")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1514,15 +1514,15 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.7</title>
+<title>A股研判终端 v7.7.8</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1320px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
   .app-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
   .side-panel { position: sticky; top: 12px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 11px; }
   .side-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.92rem; font-weight: bold; color: #fbbf24; margin-bottom: 8px; }
-  .side-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
-  .side-tab { min-height: 30px; padding: 4px 0; font-size: 0.78rem; border-radius: 6px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; cursor: pointer; font-weight: 600; }
+  .side-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }
+  .side-tab { min-height: 30px; padding: 4px 0; font-size: 0.75rem; border-radius: 6px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; cursor: pointer; font-weight: 600; }
   .side-tab.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
   .side-meta { font-size: 0.74rem; color: #94a3b8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
   .rank-list { display: flex; flex-direction: column; gap: 5px; min-height: 120px; }
@@ -1625,7 +1625,7 @@ def index_page():
 <body>
   <div class="app-layout">
     <div class="main-col">
-      <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.7</small></span></h1>
+      <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.8</small></span></h1>
       <div class="card">
         <div class="control-grid">
           <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1684,7 +1684,8 @@ def index_page():
         <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="loadZTRank(currentRankDays, true)">刷新</button>
       </div>
       <div class="side-tabs">
-        <button class="side-tab active" data-days="3" onclick="loadZTRank(3)">近3日</button>
+        <button class="side-tab active" data-days="1" onclick="loadZTRank(1)">当日</button>
+        <button class="side-tab" data-days="3" onclick="loadZTRank(3)">近3日</button>
         <button class="side-tab" data-days="5" onclick="loadZTRank(5)">近5日</button>
         <button class="side-tab" data-days="10" onclick="loadZTRank(10)">近10日</button>
       </div>
@@ -1714,12 +1715,12 @@ def index_page():
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
-// ====== 右侧涨停超大单榜（纯前端 JSONP，服务器 0 压力） ======
+// ====== 右侧涨停超大单榜（纯前端 JSONP，服务器 0 压力，含抗限流重试） ======
 const RANK_PAGE_SIZE = 12;
-let currentRankDays = 3, currentRankPage = 1, currentRankItems = [];
-const rankCache = {}; // { days: { ts, items, daysLoaded } }
+let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
+const rankCache = {}; // { days: { ts, items, daysLoaded, okCount } }
 
-function jsonpRequest(url, cbParam = 'cb', timeoutMs = 4500) {
+function jsonpRequest(url, cbParam = 'cb', timeoutMs = 6000) {
   return new Promise((resolve) => {
     const cbName = 'em_jp_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
     const script = document.createElement('script');
@@ -1756,13 +1757,18 @@ function getRecentWeekdays(count = 16) {
 async function fetchStockSuperFlowSum(code, market, nDays) {
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
   const url = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=${Math.max(12, nDays + 2)}&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f56,f61&secid=${secid}`;
-  const res = await jsonpRequest(url, 'cb', 4000);
-  const klines = res && res.data && res.data.klines;
-  if (!klines || !klines.length) return 0;
-  return klines.slice(-nDays).reduce((acc, line) => {
-    const parts = line.split(',');
-    return acc + (parseFloat(parts[1]) || 0) / 1e8;
-  }, 0);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await jsonpRequest(url, 'cb', 6000);
+    const klines = res && res.data && res.data.klines;
+    if (klines && klines.length) {
+      return klines.slice(-nDays).reduce((acc, line) => {
+        const parts = line.split(',');
+        return acc + (parseFloat(parts[1]) || 0) / 1e8;
+      }, 0);
+    }
+    if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+  }
+  return null;
 }
 
 async function loadZTRank(days, forceRefresh = false) {
@@ -1775,14 +1781,15 @@ async function loadZTRank(days, forceRefresh = false) {
   const cached = rankCache[days];
   if (!forceRefresh && cached && (Date.now() - cached.ts < 10 * 60 * 1000)) {
     currentRankItems = cached.items;
-    document.getElementById('rank-status').innerText = `共 ${currentRankItems.length} 只 (${cached.daysLoaded}日缓存)`;
+    document.getElementById('rank-status').innerText = `共 ${currentRankItems.length} 只 · 资金成功 ${cached.okCount} (缓存)`;
     renderRankPage();
     return;
   }
 
   const listEl = document.getElementById('rank-list');
   const statusEl = document.getElementById('rank-status');
-  statusEl.innerText = `正在拉取近${days}日涨停池...`;
+  const labelDays = days === 1 ? '当日' : `近${days}日`;
+  statusEl.innerText = `正在拉取${labelDays}涨停池...`;
   listEl.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;text-align:center;padding:24px 0;">正在通过本地网络聚合数据...</div>`;
 
   const candidates = getRecentWeekdays(days + 8);
@@ -1792,7 +1799,7 @@ async function loadZTRank(days, forceRefresh = false) {
   for (const dt of candidates) {
     if (daysLoaded >= days) break;
     const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=200&sort=fbt%3Aasc&date=${dt}`;
-    const res = await jsonpRequest(url, 'cb', 4000);
+    const res = await jsonpRequest(url, 'cb', 5000);
     const pool = res && res.data && res.data.pool;
     if (!pool || !pool.length) continue;
     daysLoaded++;
@@ -1808,7 +1815,7 @@ async function loadZTRank(days, forceRefresh = false) {
           maxLbc: lbc,
           ztCount: 1,
           lastDate: dt,
-          superYi: 0
+          superYi: null
         });
       } else {
         const cur = stockMap.get(code);
@@ -1827,23 +1834,34 @@ async function loadZTRank(days, forceRefresh = false) {
     return;
   }
 
-  // 优先取连板/多次涨停股 + 其余活跃股，控制并发数避免浏览器拥堵
+  // 优先取连板/多次涨停股，控制单次请求量降低限流概率
   allStocks.sort((a, b) => (b.maxLbc - a.maxLbc) || (b.ztCount - a.ztCount));
-  const targetStocks = allStocks.slice(0, 60);
+  const targetStocks = allStocks.slice(0, 40);
 
-  statusEl.innerText = `正在计算 ${targetStocks.length} 只超大单净流入...`;
-  const batchSize = 8;
+  const batchSize = 3;
+  let okCount = 0;
   for (let i = 0; i < targetStocks.length; i += batchSize) {
     const batch = targetStocks.slice(i, i + batchSize);
+    statusEl.innerText = `获取资金中 ${Math.min(i + batchSize, targetStocks.length)}/${targetStocks.length}...`;
     await Promise.all(batch.map(async (st) => {
       st.superYi = await fetchStockSuperFlowSum(st.code, st.market, days);
+      if (st.superYi !== null) okCount++;
     }));
+    if (i + batchSize < targetStocks.length) {
+      await new Promise(r => setTimeout(r, 250));
+    }
   }
 
-  targetStocks.sort((a, b) => b.superYi - a.superYi);
+  // 有效数据按金额降序，失败项排在最后
+  targetStocks.sort((a, b) => {
+    const av = a.superYi === null ? -1e9 : a.superYi;
+    const bv = b.superYi === null ? -1e9 : b.superYi;
+    return bv - av;
+  });
+
   currentRankItems = targetStocks;
-  rankCache[days] = { ts: Date.now(), items: targetStocks, daysLoaded };
-  statusEl.innerText = `共 ${targetStocks.length} 只 (${daysLoaded}交易日)`;
+  rankCache[days] = { ts: Date.now(), items: targetStocks, daysLoaded, okCount };
+  statusEl.innerText = `共 ${targetStocks.length} 只 · 资金成功 ${okCount}`;
   renderRankPage();
 }
 
@@ -1865,8 +1883,9 @@ function renderRankPage() {
       const badge = item.maxLbc >= 2
         ? `<span class="lb-badge">${item.maxLbc}连板</span>`
         : `<span class="sb-badge">首板</span>`;
-      const valStr = (item.superYi >= 0 ? '+' : '') + item.superYi.toFixed(2) + '亿';
-      const valCol = item.superYi > 0 ? '#f87171' : (item.superYi < 0 ? '#34d399' : '#cbd5e1');
+      const isOk = item.superYi !== null && item.superYi !== undefined;
+      const valStr = isOk ? ((item.superYi >= 0 ? '+' : '') + item.superYi.toFixed(2) + '亿') : '暂无';
+      const valCol = !isOk ? '#64748b' : (item.superYi > 0 ? '#f87171' : (item.superYi < 0 ? '#34d399' : '#cbd5e1'));
       return `
         <div class="rank-item" onclick="quickRun('${item.code}', document.getElementById('timeframe').value, '', document.getElementById('mode').value)">
           <div class="rank-left">
@@ -2019,7 +2038,7 @@ window.onload = () => {
   const c = localStorage.getItem('wyckoff_code');
   if (c) document.getElementById('code').value = c;
   renderHist();
-  loadZTRank(3);
+  loadZTRank(1);
 };
 
 function fetchEastmoneyFundFlowJSONP(tsCode) {
