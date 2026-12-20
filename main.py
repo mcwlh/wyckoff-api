@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.8")
+app = FastAPI(title="A股研判终端", version="7.7.9")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.8",
+        "version": "7.7.9",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1071,7 +1071,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     conflict_html = "".join([
         f"<div class='conf-row'>⚠️ {c['reason']} <b>({-c['penalty']}分惩罚)</b></div>"
         for c in syn["conflicts"]
-    ]) if syn["conflicts"] else "<div style='color:#34d399;font-size:0.82rem;'>✅ 当前各维度方向基本一致，未触发显著冲突扣分。</div>"
+    ]) if syn["conflicts"] else "<div style='color:#34d399;font-size:0.8rem;'>✅ 当前各维度方向基本一致，未触发显著冲突扣分。</div>"
 
     recap_rows = ""
     if recaps:
@@ -1080,12 +1080,12 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
             cc = "#f87171" if r["cum_pct"] > 0 else ("#34d399" if r["cum_pct"] < 0 else "#cbd5e1")
             recap_rows += (
                 f"<tr>"
-                f"<td><b>{r['label']}</b><br><span style='color:#94a3b8;font-size:0.75rem;'>{r['date']} · {r['close']:.2f}元</span></td>"
-                f"<td><b>{r['net_score']:+d}</b><br><span style='color:#94a3b8;font-size:0.75rem;'>{r['detail']}</span></td>"
+                f"<td><b>{r['label']}</b><br><span style='color:#94a3b8;font-size:0.74rem;'>{r['date']} · {r['close']:.2f}元</span></td>"
+                f"<td><b>{r['net_score']:+d}</b><br><span style='color:#94a3b8;font-size:0.74rem;'>{r['detail']}</span></td>"
                 f"<td>{r['bias']}</td>"
                 f"<td class='q-num' style='color:{nc};'>{r['next_pct']:+.2f}%</td>"
                 f"<td class='q-num' style='color:{cc};'>{r['cum_pct']:+.2f}%</td>"
-                f"<td style='font-size:0.79rem;'>{r['hit_next']}</td>"
+                f"<td style='font-size:0.78rem;'>{r['hit_next']}</td>"
                 f"</tr>"
             )
     recap_html = f"""
@@ -1101,7 +1101,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     em_ff_placeholder = """
     <div id="em-ff-card" class="py-quant-card" style="border-color:#0ea5e9;">
       <div class="py-quant-title" style="color:#38bdf8;">💰 超大单净流入（浏览器直连东方财富 · 正在获取...）</div>
-      <div style="font-size:0.8rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日超大单资金流向...</div>
+      <div style="font-size:0.78rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日超大单资金流向...</div>
     </div>
     """
 
@@ -1120,25 +1120,25 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     return f"""
     <div class="syn-card">
       <div class="syn-head">
-        <span>⚖️ 综合证据强度评分 & 冲突惩罚看板（{syn['mode_label']}）</span>
+        <span>⚖️ 综合证据强度评分 & 冲突惩罚（{syn['mode_label']}）</span>
         <span class="syn-score">净分 <b>{syn['net_score']:+d}</b> / 100（毛分 {syn['gross_score']:+d} · 冲突扣 -{syn['penalty']}）</span>
       </div>
       <div class="syn-bias">{syn['bias_label']}</div>
       <div class="rr-bar">
-        <span>👑 <b>龙头检验：</b>{leader['summary']}</span>
-        <span>🎯 <b>盈亏比(R/R)：</b>{syn['rr_label']}</span>
-        <span>📊 <b>历史规律：</b>{wr_txt}</span>
-        <span>🧭 <b>大盘强弱：</b>{rs_txt}</span>
+        <span>👑 <b>龙头：</b>{leader['summary']}</span>
+        <span>🎯 <b>盈亏比：</b>{syn['rr_label']}</span>
+        <span>📊 <b>胜率：</b>{wr_txt}</span>
+        <span>🧭 <b>强弱：</b>{rs_txt}</span>
       </div>
       <div class="syn-conf-box">
-        <div style="font-size:0.8rem;color:#fca5a5;font-weight:bold;margin-bottom:3px;">冲突检测与扣分原因：</div>
+        <div style="font-size:0.78rem;color:#fca5a5;font-weight:bold;margin-bottom:2px;">冲突检测与扣分：</div>
         {conflict_html}
       </div>
       <div class="scen-grid">
-        <div class="scen-box scen-bull"><b>📈 多头触发情景：</b>{syn['bull_scenario']}</div>
-        <div class="scen-box scen-bear"><b>📉 空头走弱情景：</b>{syn['bear_scenario']}</div>
+        <div class="scen-box scen-bull"><b>📈 多头触发：</b>{syn['bull_scenario']}</div>
+        <div class="scen-box scen-bear"><b>📉 空头走弱：</b>{syn['bear_scenario']}</div>
       </div>
-      <div class="inval-bar">🛑 <b>明确失效条件：</b>{syn['invalidation']}</div>
+      <div class="inval-bar">🛑 <b>失效条件：</b>{syn['invalidation']}</div>
     </div>
 
     {recap_html}
@@ -1147,31 +1147,31 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     <div class="mod-grid">
       <div class="mod-card">
         <div class="mod-title"><span>📦 威科夫区间事件链</span><span class="mod-s">分 {wyckoff['score']:+d}</span></div>
-        <div class="mod-sub">TR区间: <b>{wyckoff['tr_low']:.2f} ~ {wyckoff['tr_high']:.2f}元</b> ｜ 相位: {wyckoff['phase']}</div>
+        <div class="mod-sub">TR: <b>{wyckoff['tr_low']:.2f} ~ {wyckoff['tr_high']:.2f}元</b> ｜ {wyckoff['phase']}</div>
         {ev_items}
       </div>
       <div class="mod-card">
         <div class="mod-title"><span>🌊 道氏结构演变与防守</span><span class="mod-s">分 {dow['score']:+d}</span></div>
-        <div class="mod-sub">状态: <b>{dow['state']}</b> ｜ {dow['vol_verify']}</div>
-        <div class="ev-row"><b>突破状态：</b>{dow['breakout_status']}</div>
-        <div class="ev-row"><b>演变逻辑：</b>{dow['evolution']}</div>
-        <div class="ev-row"><b>防守红线：</b>主防守 <b>{dow['defense_main']:.2f}元</b> / 次防守 {dow['defense_sub']:.2f}元 / 颈线 {dow['neck_high']:.2f}元</div>
+        <div class="mod-sub"><b>{dow['state']}</b> ｜ {dow['vol_verify']}</div>
+        <div class="ev-row"><b>突破：</b>{dow['breakout_status']}</div>
+        <div class="ev-row"><b>演变：</b>{dow['evolution']}</div>
+        <div class="ev-row"><b>防守：</b>主 <b>{dow['defense_main']:.2f}</b> / 次 {dow['defense_sub']:.2f} / 颈线 {dow['neck_high']:.2f}</div>
       </div>
       <div class="mod-card">
         <div class="mod-title"><span>📐 波浪候选比较与排除</span><span class="mod-s">分 {wave['score']:+d}</span></div>
-        <div class="mod-sub">斐波那契约束: {wave['fib_notes']}</div>
+        <div class="mod-sub">{wave['fib_notes']}</div>
         {cand_items}
       </div>
       <div class="mod-card">
         <div class="mod-title"><span>💡 OBV 摆动级联合验证</span><span class="mod-s">分 {obv['score']:+d}</span></div>
-        <div class="mod-sub">结论: <b>{obv['verdict']}</b> ｜ 量能趋势: {obv['vol_trend']}</div>
-        <div class="ev-row"><b>摆动背离：</b>{obv['swing_div']}</div>
-        <div class="ev-row"><b>均线关系：</b>OBV均线{obv['obv_slope']}（{'站上' if obv['above_obv_ma'] else '跌破'}10日OBV）</div>
+        <div class="mod-sub"><b>{obv['verdict']}</b> ｜ {obv['vol_trend']}</div>
+        <div class="ev-row"><b>背离：</b>{obv['swing_div']}</div>
+        <div class="ev-row"><b>均线：</b>OBV均线{obv['obv_slope']}（{'站上' if obv['above_obv_ma'] else '跌破'}10日OBV）</div>
       </div>
     </div>
 
     <div class="py-quant-card">
-      <div class="py-quant-title">📍 关键台阶线位（{pct_info['anchor_mode']} · 紧邻支撑 {ns['price']:.2f} / 压力 {nr['price']:.2f}）</div>
+      <div class="py-quant-title">📍 关键台阶线位（{pct_info['anchor_mode']} · 支撑 {ns['price']:.2f} / 压力 {nr['price']:.2f}）</div>
       <table class="q-table">
         <thead><tr><th>方向</th><th>百分比台阶</th><th>前复权价</th><th>与现价差值</th></tr></thead>
         <tbody>{''.join(lvl_rows)}</tbody>
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v778")
+    base_key = (ts_code, freq, "v779")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v778")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v779")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1514,101 +1514,101 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.8</title>
+<title>A股研判终端 v7.7.9</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1320px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
-  .app-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
-  .side-panel { position: sticky; top: 12px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 11px; }
-  .side-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.92rem; font-weight: bold; color: #fbbf24; margin-bottom: 8px; }
-  .side-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; margin-bottom: 8px; }
-  .side-tab { min-height: 30px; padding: 4px 0; font-size: 0.75rem; border-radius: 6px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; cursor: pointer; font-weight: 600; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1340px; margin: 0 auto; padding: 10px 10px calc(76px + env(safe-area-inset-bottom)); line-height: 1.42; font-size: 14px; }
+  .app-layout { display: grid; grid-template-columns: minmax(0, 1fr) 290px; gap: 10px; align-items: start; }
+  .side-panel { position: sticky; top: 10px; background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 8px; }
+  .side-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.86rem; font-weight: bold; color: #fbbf24; margin-bottom: 6px; }
+  .side-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin-bottom: 6px; }
+  .side-tab { min-height: 26px; padding: 2px 0; font-size: 0.72rem; border-radius: 5px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; cursor: pointer; font-weight: 600; }
   .side-tab.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
-  .side-meta { font-size: 0.74rem; color: #94a3b8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
-  .rank-list { display: flex; flex-direction: column; gap: 5px; min-height: 120px; }
-  .rank-item { background: #0f172a; border: 1px solid #334155; border-radius: 7px; padding: 6px 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .side-meta { font-size: 0.7rem; color: #94a3b8; margin-bottom: 4px; display: flex; justify-content: space-between; align-items: center; }
+  .rank-list { display: flex; flex-direction: column; gap: 3px; min-height: 100px; }
+  .rank-item { background: #0f172a; border: 1px solid #283548; border-radius: 5px; padding: 4px 6px; cursor: pointer; display: flex; justify-content: space-between; align-items: center; gap: 4px; }
   .rank-item:hover { border-color: #38bdf8; background: #172554; }
   .rank-left { min-width: 0; }
-  .rank-name { font-size: 0.84rem; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .rank-sub { font-size: 0.72rem; color: #94a3b8; display: flex; align-items: center; gap: 4px; margin-top: 2px; }
-  .lb-badge { background: rgba(239,68,68,0.22); border: 1px solid #ef4444; color: #fca5a5; padding: 0 5px; border-radius: 4px; font-size: 0.69rem; font-weight: 700; }
-  .sb-badge { background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.4); color: #7dd3fc; padding: 0 4px; border-radius: 4px; font-size: 0.69rem; }
+  .rank-name { font-size: 0.78rem; font-weight: 600; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rank-sub { font-size: 0.68rem; color: #94a3b8; display: flex; align-items: center; gap: 3px; margin-top: 1px; }
+  .lb-badge { background: rgba(239,68,68,0.2); border: 1px solid #ef4444; color: #fca5a5; padding: 0 4px; border-radius: 3px; font-size: 0.65rem; font-weight: 700; }
+  .sb-badge { background: rgba(56,189,248,0.12); border: 1px solid rgba(56,189,248,0.35); color: #7dd3fc; padding: 0 3px; border-radius: 3px; font-size: 0.65rem; }
   .rank-right { text-align: right; flex-shrink: 0; }
-  .rank-val { font-family: ui-monospace, monospace; font-size: 0.84rem; font-weight: 700; }
-  .side-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 6px; }
-  .side-pager button { min-height: 28px; width: auto; padding: 2px 10px; font-size: 0.75rem; background: #334155; font-weight: normal; }
-  .side-pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+  .rank-val { font-family: ui-monospace, monospace; font-size: 0.78rem; font-weight: 700; }
+  .side-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 6px; gap: 4px; }
+  .side-pager button { min-height: 24px; width: auto; padding: 1px 8px; font-size: 0.72rem; background: #334155; font-weight: normal; }
+  .side-pager button:disabled { opacity: 0.4; cursor: not-allowed; }
 
-  h1 { color: #38bdf8; font-size: 1.15rem; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
-  .card { background: #1e293b; padding: 12px; border-radius: 10px; margin-bottom: 12px; }
-  .control-grid { display: grid; grid-template-columns: 120px 1fr 145px 120px 115px; gap: 8px; margin-bottom: 8px; }
-  .sub-inputs { display: grid; grid-template-columns: 230px 1fr; gap: 8px; }
-  input, select, button { min-height: 40px; padding: 7px 10px; border-radius: 8px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 14.5px; width: 100%; }
+  h1 { color: #38bdf8; font-size: 1.05rem; margin: 0 0 8px; display: flex; align-items: center; justify-content: space-between; }
+  .card { background: #1e293b; padding: 9px 10px; border-radius: 8px; margin-bottom: 10px; }
+  .control-grid { display: grid; grid-template-columns: 112px 1fr 138px 110px 100px; gap: 6px; }
+  .sub-inputs { display: grid; grid-template-columns: 220px 1fr; gap: 6px; margin-top: 6px; }
+  input, select, button { min-height: 36px; padding: 5px 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 13.5px; width: 100%; }
   button { background: #0284c7; border: none; font-weight: bold; cursor: pointer; }
-  button:disabled { background: #475569; opacity: 0.75; }
-  .btn-sec { background: #334155; font-weight: normal; font-size: 0.84rem; min-height: 36px; width: auto; }
-  .status-wrap { display: none; margin-bottom: 10px; }
-  .meta { font-size: 0.88rem; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid #334155; flex-wrap: wrap; }
-  #meta-text { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; line-height: 1.5; }
-  .m-title { color: #f8fafc; font-size: 1.02rem; font-weight: 700; }
-  .m-price { color: #fbbf44; font-size: 0.98rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.4); padding: 1px 7px; border-radius: 5px; }
-  .m-zt { color: #fca5a5; font-weight: 700; background: rgba(239,68,68,0.18); border: 1px solid rgba(239,68,68,0.45); padding: 1px 7px; border-radius: 5px; font-size: 0.84rem; }
-  .m-dim { color: #94a3b8; font-size: 0.8rem; }
-  .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
-  .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; font-weight: bold; margin-top: 6px; }
-  .deg-banner { display: none; background: rgba(153,27,27,0.35); border: 1px solid #ef4444; color: #fecaca; padding: 7px 10px; border-radius: 6px; font-size: 0.83rem; font-weight: bold; margin-top: 6px; }
-  .mem-bar { display: none; background: rgba(30, 58, 138, 0.25); border: 1px solid #3b82f6; border-radius: 6px; padding: 5px 10px; font-size: 0.78rem; color: #bfdbfe; margin-top: 6px; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+  button:disabled { background: #475569; opacity: 0.7; }
+  .btn-sec { background: #334155; font-weight: normal; font-size: 0.78rem; min-height: 28px; width: auto; padding: 2px 8px; }
+  .status-wrap { display: none; margin-bottom: 8px; }
+  .meta { font-size: 0.84rem; color: #cbd5e1; display: flex; justify-content: space-between; align-items: center; gap: 6px; padding-bottom: 6px; border-bottom: 1px solid #334155; flex-wrap: wrap; }
+  #meta-text { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+  .m-title { color: #f8fafc; font-size: 0.96rem; font-weight: 700; }
+  .m-price { color: #fbbf44; font-size: 0.92rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.35); padding: 0 6px; border-radius: 4px; }
+  .m-zt { color: #fca5a5; font-weight: 700; background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.4); padding: 0 6px; border-radius: 4px; font-size: 0.78rem; }
+  .m-dim { color: #94a3b8; font-size: 0.76rem; }
+  .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 4px 8px; border-radius: 5px; font-size: 0.78rem; font-weight: bold; margin-top: 5px; }
+  .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 4px 8px; border-radius: 5px; font-size: 0.78rem; font-weight: bold; margin-top: 5px; }
+  .deg-banner { display: none; background: rgba(153,27,27,0.35); border: 1px solid #ef4444; color: #fecaca; padding: 5px 8px; border-radius: 5px; font-size: 0.79rem; font-weight: bold; margin-top: 5px; }
+  .mem-bar { display: none; background: rgba(30, 58, 138, 0.25); border: 1px solid #3b82f6; border-radius: 5px; padding: 4px 8px; font-size: 0.75rem; color: #bfdbfe; margin-top: 5px; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
 
-  .syn-card { background: #162032; border: 1px solid #2563eb; border-radius: 10px; padding: 12px; margin-bottom: 10px; }
-  .syn-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; color: #7dd3fc; font-weight: bold; font-size: 0.92rem; }
-  .syn-score b { color: #fbbf44; font-size: 1.05rem; }
-  .syn-bias { margin: 6px 0 8px; font-weight: bold; font-size: 0.95rem; color: #f8fafc; }
-  .rr-bar { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 0.8rem; color: #cbd5e1; background: rgba(15,23,42,0.7); border: 1px solid #334155; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
-  .syn-conf-box { background: rgba(127, 29, 29, 0.25); border: 1px solid #7f1d1d; border-radius: 6px; padding: 7px 10px; margin-bottom: 8px; }
-  .conf-row { font-size: 0.82rem; color: #fca5a5; margin-top: 2px; }
-  .scen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
-  .scen-box { padding: 8px 10px; border-radius: 6px; font-size: 0.82rem; line-height: 1.45; }
-  .scen-bull { background: rgba(6, 78, 59, 0.35); border-left: 3px solid #10b981; color: #d1fae5; }
-  .scen-bear { background: rgba(127, 29, 29, 0.35); border-left: 3px solid #ef4444; color: #fee2e2; }
-  .inval-bar { background: #0f172a; border: 1px dashed #f59e0b; border-radius: 6px; padding: 6px 10px; font-size: 0.82rem; color: #fcd34d; }
+  .syn-card { background: #162032; border: 1px solid #2563eb; border-radius: 8px; padding: 9px 10px; margin-bottom: 8px; }
+  .syn-head { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px; color: #7dd3fc; font-weight: bold; font-size: 0.88rem; }
+  .syn-score b { color: #fbbf44; font-size: 0.98rem; }
+  .syn-bias { margin: 4px 0 6px; font-weight: bold; font-size: 0.9rem; color: #f8fafc; }
+  .rr-bar { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 0.76rem; color: #cbd5e1; background: rgba(15,23,42,0.7); border: 1px solid #334155; border-radius: 5px; padding: 5px 8px; margin-bottom: 6px; }
+  .syn-conf-box { background: rgba(127, 29, 29, 0.22); border: 1px solid #7f1d1d; border-radius: 5px; padding: 5px 8px; margin-bottom: 6px; }
+  .conf-row { font-size: 0.78rem; color: #fca5a5; margin-top: 1px; }
+  .scen-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 6px; }
+  .scen-box { padding: 6px 8px; border-radius: 5px; font-size: 0.78rem; line-height: 1.4; }
+  .scen-bull { background: rgba(6, 78, 59, 0.32); border-left: 3px solid #10b981; color: #d1fae5; }
+  .scen-bear { background: rgba(127, 29, 29, 0.32); border-left: 3px solid #ef4444; color: #fee2e2; }
+  .inval-bar { background: #0f172a; border: 1px dashed #f59e0b; border-radius: 5px; padding: 5px 8px; font-size: 0.78rem; color: #fcd34d; }
 
-  .ff-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; text-align: center; font-size: 0.88rem; }
-  .ff-box { background: #1e293b; padding: 8px 6px; border-radius: 6px; }
-  .ff-lbl { color: #94a3b8; font-size: 0.74rem; margin-bottom: 2px; }
+  .ff-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; text-align: center; font-size: 0.84rem; }
+  .ff-box { background: #1e293b; padding: 6px 4px; border-radius: 5px; }
+  .ff-lbl { color: #94a3b8; font-size: 0.7rem; margin-bottom: 1px; }
 
-  .mod-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px; }
-  .mod-card { background: #1e293b; border: 1px solid #334155; border-radius: 8px; padding: 10px 12px; }
-  .mod-title { display: flex; justify-content: space-between; align-items: center; color: #38bdf8; font-weight: bold; font-size: 0.88rem; border-bottom: 1px solid #334155; padding-bottom: 4px; margin-bottom: 6px; }
-  .mod-s { background: #0f172a; color: #fbbf44; padding: 1px 6px; border-radius: 4px; font-size: 0.78rem; }
-  .mod-sub { font-size: 0.79rem; color: #94a3b8; margin-bottom: 5px; }
-  .ev-row { font-size: 0.81rem; color: #e2e8f0; margin-bottom: 4px; line-height: 1.42; }
+  .mod-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px; }
+  .mod-card { background: #1e293b; border: 1px solid #334155; border-radius: 6px; padding: 8px 10px; }
+  .mod-title { display: flex; justify-content: space-between; align-items: center; color: #38bdf8; font-weight: bold; font-size: 0.84rem; border-bottom: 1px solid #334155; padding-bottom: 3px; margin-bottom: 4px; }
+  .mod-s { background: #0f172a; color: #fbbf44; padding: 0 5px; border-radius: 3px; font-size: 0.74rem; }
+  .mod-sub { font-size: 0.75rem; color: #94a3b8; margin-bottom: 3px; }
+  .ev-row { font-size: 0.77rem; color: #e2e8f0; margin-bottom: 2px; line-height: 1.38; }
   .ev-conf { color: #34d399; font-weight: bold; }
 
-  .py-quant-card { background: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px; margin-bottom: 10px; overflow-x: auto; }
-  .py-quant-title { font-size: 0.85rem; color: #93c5fd; font-weight: bold; margin-bottom: 6px; }
-  .q-table { width: 100%; border-collapse: collapse; font-size: 0.81rem; }
-  .q-table th { background: #1e293b; color: #94a3b8; text-align: left; padding: 5px 8px; }
-  .q-table td { padding: 5px 8px; border-bottom: 1px solid #1e293b; }
+  .py-quant-card { background: #0f172a; border: 1px solid #334155; border-radius: 6px; padding: 8px; margin-bottom: 8px; overflow-x: auto; }
+  .py-quant-title { font-size: 0.81rem; color: #93c5fd; font-weight: bold; margin-bottom: 4px; }
+  .q-table { width: 100%; border-collapse: collapse; font-size: 0.77rem; }
+  .q-table th { background: #1e293b; color: #94a3b8; text-align: left; padding: 4px 6px; }
+  .q-table td { padding: 4px 6px; border-bottom: 1px solid #1e293b; }
   .q-num { font-family: ui-monospace, monospace; font-weight: bold; }
   .q-red { color: #f87171; } .q-green { color: #34d399; }
   .q-cur-row { background: rgba(56, 189, 248, 0.14); font-weight: bold; }
-  .q-badge { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 0.73rem; font-weight: bold; }
+  .q-badge { display: inline-block; padding: 0 5px; border-radius: 3px; font-size: 0.69rem; font-weight: bold; }
   .q-res { background: rgba(239,68,68,0.22); color: #fca5a5; } .q-sup { background: rgba(16,185,129,0.22); color: #6ee7b7; } .q-cur { background: #0284c7; color: #fff; }
 
-  .llm-panel { background: #1e293b; border-left: 3px solid #38bdf8; border-radius: 8px; padding: 11px 13px; margin-bottom: 12px; }
-  .llm-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; display: flex; justify-content: space-between; }
+  .llm-panel { background: #1e293b; border-left: 3px solid #38bdf8; border-radius: 6px; padding: 9px 11px; margin-bottom: 8px; }
+  .llm-title { font-size: 0.84rem; color: #38bdf8; font-weight: bold; margin-bottom: 4px; display: flex; justify-content: space-between; }
   .msg-body strong { color: #fbbf44; }
-  .msg-user { background: #172554; padding: 9px 12px; border-radius: 8px; margin: 0 0 10px 24px; border-right: 3px solid #60a5fa; }
-  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 900; }
-  #chat-inner { max-width: 1320px; margin: 0 auto; display: grid; grid-template-columns: 1fr 100px; gap: 8px; }
+  .msg-user { background: #172554; padding: 7px 10px; border-radius: 6px; margin: 0 0 8px 20px; border-right: 3px solid #60a5fa; }
+  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 6px 10px calc(6px + env(safe-area-inset-bottom)); z-index: 900; }
+  #chat-inner { max-width: 1340px; margin: 0 auto; display: grid; grid-template-columns: 1fr 90px; gap: 6px; }
 
   #back-top-btn {
-    position: fixed; right: 14px; bottom: calc(68px + env(safe-area-inset-bottom));
-    z-index: 999; width: 42px; height: 42px; border-radius: 50%;
+    position: fixed; right: 12px; bottom: calc(60px + env(safe-area-inset-bottom));
+    z-index: 999; width: 38px; height: 38px; border-radius: 50%;
     background: rgba(2, 132, 199, 0.92); color: #fff; border: 1px solid #38bdf8;
-    font-size: 17px; font-weight: bold; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    font-size: 16px; font-weight: bold; box-shadow: 0 3px 10px rgba(0,0,0,0.4);
     cursor: pointer; opacity: 0; pointer-events: none; transition: opacity 0.2s;
-    display: flex; align-items: center; justify-content: center; padding: 0; min-height: 42px;
+    display: flex; align-items: center; justify-content: center; padding: 0; min-height: 38px;
   }
   #back-top-btn.show { opacity: 1; pointer-events: auto; }
 
@@ -1625,7 +1625,7 @@ def index_page():
 <body>
   <div class="app-layout">
     <div class="main-col">
-      <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.8</small></span></h1>
+      <h1><span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.7.9</small></span></h1>
       <div class="card">
         <div class="control-grid">
           <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1643,21 +1643,22 @@ def index_page():
           <input id="code" type="password" placeholder="访问密码">
           <button id="btn" onclick="startAnalysis()">开始研判</button>
         </div>
-        <div class="sub-inputs">
+        <!-- 暂时隐藏：波谷低价覆盖 & 可选关注点（代码保留不删除，如需恢复移除 style="display:none;"） -->
+        <div class="sub-inputs" style="display:none;">
           <input id="anchor" type="text" placeholder="可选覆盖波谷低价: 20260409 或 低价">
           <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看卡位还是破位？）">
         </div>
-        <div id="hist-bar" style="margin-top:8px;display:none;align-items:center;gap:6px;flex-wrap:wrap;">
-          <span style="font-size:0.78rem;color:#94a3b8;">🕒 最近查询：</span>
-          <div id="hist-list" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
-          <button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="clearHist()">清空记录</button>
+        <div id="hist-bar" style="margin-top:6px;display:none;align-items:center;gap:5px;flex-wrap:wrap;">
+          <span style="font-size:0.74rem;color:#94a3b8;">🕒 最近：</span>
+          <div id="hist-list" style="display:flex;gap:5px;flex-wrap:wrap;flex:1;"></div>
+          <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="clearHist()">清空</button>
         </div>
-        <div id="progress-wrap" style="display:none;margin-top:8px;">
-          <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:#94a3b8;margin-bottom:4px;">
+        <div id="progress-wrap" style="display:none;margin-top:6px;">
+          <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:#94a3b8;margin-bottom:3px;">
             <span id="progress-label">准备中...</span>
             <span id="progress-timer">0.0s</span>
           </div>
-          <div style="height:6px;background:#0f172a;border-radius:4px;overflow:hidden;">
+          <div style="height:5px;background:#0f172a;border-radius:3px;overflow:hidden;">
             <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
           </div>
         </div>
@@ -1670,7 +1671,7 @@ def index_page():
         <div id="core-ruler" class="core-ruler"></div>
         <div id="mem-bar" class="mem-bar">
           <span id="mem-text"></span>
-          <button class="btn-sec" style="min-height:24px;padding:2px 8px;font-size:0.74rem;" onclick="clearStockMemory(currentSymbol)">清除该股记忆</button>
+          <button class="btn-sec" style="min-height:22px;padding:1px 7px;font-size:0.72rem;" onclick="clearStockMemory(currentSymbol)">清除记忆</button>
         </div>
       </div>
 
@@ -1681,7 +1682,7 @@ def index_page():
     <aside class="side-panel">
       <div class="side-head">
         <span>🔥 涨停超大单榜</span>
-        <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="loadZTRank(currentRankDays, true)">刷新</button>
+        <button class="btn-sec" style="min-height:22px;padding:1px 6px;font-size:0.7rem;" onclick="loadZTRank(currentRankDays, true)">刷新</button>
       </div>
       <div class="side-tabs">
         <button class="side-tab active" data-days="1" onclick="loadZTRank(1)">当日</button>
@@ -1696,7 +1697,7 @@ def index_page():
       <div id="rank-list" class="rank-list"></div>
       <div class="side-pager">
         <button id="rank-prev" onclick="changeRankPage(-1)" disabled>上一页</button>
-        <span id="rank-page-info" style="font-size:0.75rem;color:#cbd5e1;">0 / 0</span>
+        <span id="rank-page-info" style="font-size:0.72rem;color:#cbd5e1;">0 / 0</span>
         <button id="rank-next" onclick="changeRankPage(1)" disabled>下一页</button>
       </div>
     </aside>
@@ -1715,10 +1716,68 @@ def index_page():
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
-// ====== 右侧涨停超大单榜（纯前端 JSONP，服务器 0 压力，含抗限流重试） ======
-const RANK_PAGE_SIZE = 12;
+// ====== 右侧涨停超大单榜（纯前端 JSONP + localStorage 智能交易日缓存） ======
+const RANK_PAGE_SIZE = 20;
+const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v1';
 let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
-const rankCache = {}; // { days: { ts, items, daysLoaded, okCount } }
+
+function getBjTime() {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  return new Date(utc + 8 * 3600000);
+}
+
+function isTradingNowBj() {
+  const bj = getBjTime();
+  const day = bj.getDay();
+  if (day === 0 || day === 6) return false;
+  const hm = bj.getHours() * 100 + bj.getMinutes();
+  return hm >= 915 && hm <= 1510;
+}
+
+function isRankCacheValid(entry) {
+  if (!entry || !entry.items || !entry.items.length || !entry.ts) return false;
+  if (isTradingNowBj()) {
+    return (Date.now() - entry.ts) < 3 * 60 * 1000;
+  }
+  const bjNow = getBjTime();
+  const day = bjNow.getDay();
+  const hm = bjNow.getHours() * 100 + bjNow.getMinutes();
+  const cacheBj = new Date(entry.ts + (bjNow.getTimezoneOffset() * 60000) + 8 * 3600000);
+
+  if (day === 0 || day === 6) {
+    const friday = new Date(bjNow);
+    friday.setDate(bjNow.getDate() - (day === 6 ? 1 : 2));
+    friday.setHours(15, 10, 0, 0);
+    return cacheBj.getTime() >= friday.getTime();
+  }
+  if (hm > 1510) {
+    const todayClose = new Date(bjNow);
+    todayClose.setHours(15, 10, 0, 0);
+    return cacheBj.getTime() >= todayClose.getTime();
+  }
+  const prevClose = new Date(bjNow);
+  prevClose.setDate(bjNow.getDate() - (day === 1 ? 3 : 1));
+  prevClose.setHours(15, 10, 0, 0);
+  return cacheBj.getTime() >= prevClose.getTime();
+}
+
+function readRankCache(days) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RANK_CACHE_KEY) || '{}');
+    return all[days] || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeRankCache(days, payload) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RANK_CACHE_KEY) || '{}');
+    all[days] = payload;
+    localStorage.setItem(RANK_CACHE_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
 
 function jsonpRequest(url, cbParam = 'cb', timeoutMs = 6000) {
   return new Promise((resolve) => {
@@ -1778,10 +1837,11 @@ async function loadZTRank(days, forceRefresh = false) {
     el.classList.toggle('active', Number(el.dataset.days) === days);
   });
 
-  const cached = rankCache[days];
-  if (!forceRefresh && cached && (Date.now() - cached.ts < 10 * 60 * 1000)) {
+  const cached = readRankCache(days);
+  if (!forceRefresh && isRankCacheValid(cached)) {
     currentRankItems = cached.items;
-    document.getElementById('rank-status').innerText = `共 ${currentRankItems.length} 只 · 资金成功 ${cached.okCount} (缓存)`;
+    const tag = isTradingNowBj() ? '盘中缓存' : '休市固定缓存';
+    document.getElementById('rank-status').innerText = `共 ${currentRankItems.length} 只 · 成功 ${cached.okCount} (${tag})`;
     renderRankPage();
     return;
   }
@@ -1789,8 +1849,8 @@ async function loadZTRank(days, forceRefresh = false) {
   const listEl = document.getElementById('rank-list');
   const statusEl = document.getElementById('rank-status');
   const labelDays = days === 1 ? '当日' : `近${days}日`;
-  statusEl.innerText = `正在拉取${labelDays}涨停池...`;
-  listEl.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;text-align:center;padding:24px 0;">正在通过本地网络聚合数据...</div>`;
+  statusEl.innerText = `拉取${labelDays}涨停池...`;
+  listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:18px 0;">正在通过本地网络聚合数据...</div>`;
 
   const candidates = getRecentWeekdays(days + 8);
   const stockMap = new Map();
@@ -1828,13 +1888,12 @@ async function loadZTRank(days, forceRefresh = false) {
   const allStocks = Array.from(stockMap.values());
   if (!allStocks.length) {
     statusEl.innerText = '未获取到涨停数据';
-    listEl.innerHTML = `<div style="font-size:0.78rem;color:#fca5a5;text-align:center;padding:20px 0;">暂未获取到东财涨停池（可点右上角刷新重试）</div>`;
+    listEl.innerHTML = `<div style="font-size:0.74rem;color:#fca5a5;text-align:center;padding:16px 0;">暂未获取到东财涨停池（可点右上角刷新重试）</div>`;
     currentRankItems = [];
     renderRankPage();
     return;
   }
 
-  // 优先取连板/多次涨停股，控制单次请求量降低限流概率
   allStocks.sort((a, b) => (b.maxLbc - a.maxLbc) || (b.ztCount - a.ztCount));
   const targetStocks = allStocks.slice(0, 40);
 
@@ -1852,7 +1911,6 @@ async function loadZTRank(days, forceRefresh = false) {
     }
   }
 
-  // 有效数据按金额降序，失败项排在最后
   targetStocks.sort((a, b) => {
     const av = a.superYi === null ? -1e9 : a.superYi;
     const bv = b.superYi === null ? -1e9 : b.superYi;
@@ -1860,7 +1918,9 @@ async function loadZTRank(days, forceRefresh = false) {
   });
 
   currentRankItems = targetStocks;
-  rankCache[days] = { ts: Date.now(), items: targetStocks, daysLoaded, okCount };
+  if (okCount > 0) {
+    writeRankCache(days, { ts: Date.now(), items: targetStocks, daysLoaded, okCount });
+  }
   statusEl.innerText = `共 ${targetStocks.length} 只 · 资金成功 ${okCount}`;
   renderRankPage();
 }
@@ -1876,7 +1936,7 @@ function renderRankPage() {
   const slice = currentRankItems.slice(start, start + RANK_PAGE_SIZE);
 
   if (!slice.length) {
-    listEl.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;text-align:center;padding:18px 0;">暂无数据</div>`;
+    listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:16px 0;">暂无数据</div>`;
   } else {
     listEl.innerHTML = slice.map((item, idx) => {
       const rankNum = start + idx + 1;
@@ -1889,7 +1949,7 @@ function renderRankPage() {
       return `
         <div class="rank-item" onclick="quickRun('${item.code}', document.getElementById('timeframe').value, '', document.getElementById('mode').value)">
           <div class="rank-left">
-            <div class="rank-name">${rankNum}. ${item.name} <span style="font-size:0.7rem;color:#64748b;font-weight:normal;">${item.code}</span></div>
+            <div class="rank-name">${rankNum}. ${item.name} <span style="font-size:0.66rem;color:#64748b;font-weight:normal;">${item.code}</span></div>
             <div class="rank-sub">${badge} <span>${item.ztCount}次涨停</span></div>
           </div>
           <div class="rank-right">
@@ -1963,7 +2023,7 @@ function renderHist() {
   if (!list.length) { bar.style.display = 'none'; return; }
   bar.style.display = 'flex';
   box.innerHTML = list.map(item =>
-    `<button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}','${item.mode || 'emotion'}')">${item.title}</button>`
+    `<button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}','${item.mode || 'emotion'}')">${item.title}</button>`
   ).join('');
 }
 function quickRun(sym, tf, anc, mode) {
@@ -2096,7 +2156,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!card) return;
   if (freq !== 'd') {
     currentEmFFSummary = '';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（仅日线支持）</div><div style="font-size:0.8rem;color:#94a3b8;">当前为分钟周期，请切换日线查看超大单净流入。</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（仅日线支持）</div><div style="font-size:0.78rem;color:#94a3b8;">当前为分钟周期，请切换日线查看超大单净流入。</div>`;
     return;
   }
   const ff = await fetchEastmoneyFundFlowJSONP(tsCode);
@@ -2104,7 +2164,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!ff.ok) {
     currentEmFFSummary = '';
     card.style.borderColor = '#64748b';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（前端直连未获取到）</div><div style="font-size:0.8rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（前端直连未获取到）</div><div style="font-size:0.78rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
     return;
   }
   const fmt = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '亿';
@@ -2143,7 +2203,7 @@ async function startAnalysis() {
 
   const memory_summary = getStockMemorySummary(normKeyLocal(symbol));
   const btn = document.getElementById('btn');
-  btn.disabled = true; btn.innerText = '计算与推演中...';
+  btn.disabled = true; btn.innerText = '计算中...';
   setChat(false);
   currentEmFFSummary = '';
   document.getElementById('deg-banner').style.display = 'none';
@@ -2191,7 +2251,7 @@ async function startAnalysis() {
           loadEastmoneyFFCard(p.symbol, p.freq);
           const panel = document.createElement('div');
           panel.className = 'llm-panel';
-          panel.innerHTML = `<div class="llm-title"><span>🎯 实战精炼点评与冲突裁决</span><span id="llm-badge" style="font-size:0.78rem;color:#94a3b8;">推演中...</span></div><div class="msg-body" id="llm-target"></div>`;
+          panel.innerHTML = `<div class="llm-title"><span>🎯 实战精炼点评与冲突裁决</span><span id="llm-badge" style="font-size:0.74rem;color:#94a3b8;">推演中...</span></div><div class="msg-body" id="llm-target"></div>`;
           document.getElementById('chat-stream').appendChild(panel);
           llmEl = document.getElementById('llm-target');
         } else if (p.type === 'delta') {
