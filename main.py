@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.5")
+app = FastAPI(title="A股研判终端", version="7.7.6")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.5",
+        "version": "7.7.6",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1100,8 +1100,8 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 
     em_ff_placeholder = """
     <div id="em-ff-card" class="py-quant-card" style="border-color:#0ea5e9;">
-      <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金流向（浏览器直连东方财富 · 正在获取...）</div>
-      <div style="font-size:0.8rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日资金流向...</div>
+      <div class="py-quant-title" style="color:#38bdf8;">💰 超大单净流入（浏览器直连东方财富 · 正在获取...）</div>
+      <div style="font-size:0.8rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日超大单资金流向...</div>
     </div>
     """
 
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v775")
+    base_key = (ts_code, freq, "v776")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v775")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v776")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1377,7 +1377,7 @@ def stream_llm(messages: List[Dict[str, str]], max_tokens: int = 700) -> Generat
     raise HTTPException(status_code=502, detail=f"流式调用失败: {last_err}")
 
 CONCISE_SYNTHESIS_PROMPT = """【精炼实战解读规范（320–450字，拒绝堆砌数据）】
-页面下方已由 Python 精确渲染《综合证据强度评分、龙头检验、冲突惩罚、盈亏比、回溯验证、历史胜率、四维模块证据卡与台阶线位》，同时前端正在直连东方财富主力资金卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
+页面下方已由 Python 精确渲染《综合证据强度评分、龙头检验、冲突惩罚、盈亏比、回溯验证、历史胜率、四维模块证据卡与台阶线位》，同时前端正在直连东方财富超大单净流入卡片。你**绝对不要**画表格、**不要**逐条复述已知数字。
 【反锚定铁律】：历史记忆仅用于核验上次的触发/失效条件是否兑现。**一切判断必须以最新K线和当前硬数据为准**；若发生“身份降级/熔断”或最新数据与历史结论冲突，必须直接推翻历史结论并指出变化原因。
 请直接用实战操盘手口吻输出 3 点精炼点评：
 1. **卡位与核心矛盾**：明确龙头身份是否保住、最大共振或冲突点（结合净分、熔断状态、近2日回溯与历史记忆兑现情况）。
@@ -1501,7 +1501,7 @@ def chat_followup(req: ChatReq):
     d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
     trimmed = [dict(m) for m in req.messages[-8:]]
     if trimmed and trimmed[-1]["role"] == "user":
-        em_part = f"，东方财富主力资金:{req.em_ff_summary}" if req.em_ff_summary else ""
+        em_part = f"，东方财富超大单资金:{req.em_ff_summary}" if req.em_ff_summary else ""
         deg_part = "，⚠️已触发龙头掉队熔断" if d["leader"]["degraded"] else ""
         trimmed[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
     reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + trimmed, max_tokens=450)
@@ -1514,7 +1514,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.5</title>
+<title>A股研判终端 v7.7.6</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
@@ -1598,7 +1598,7 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.5</small></span></h1>
+  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.6</small></span></h1>
   <div class="card">
     <div class="control-grid">
       <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1824,19 +1824,20 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
           mainYi: (parseFloat(p[1]) || 0) / 1e8,
           bigYi: (parseFloat(p[4]) || 0) / 1e8,
           superYi: (parseFloat(p[5]) || 0) / 1e8,
-          pct: parseFloat(p[6]) || 0
+          mainPct: parseFloat(p[6]) || 0,
+          superPct: parseFloat(p[10]) || 0
         };
       });
       const latest = rows[rows.length - 1];
-      const sum = (n) => rows.slice(-n).reduce((a, b) => a + b.mainYi, 0);
+      const sumSuper = (n) => rows.slice(-n).reduce((a, b) => a + b.superYi, 0);
       resolve({
         ok: true, date: latest.date,
-        d1: latest.mainYi, d5: sum(5), d10: sum(10), d20: sum(20),
-        bigD1: latest.bigYi, superD1: latest.superYi, pct: latest.pct
+        d1: latest.superYi, d5: sumSuper(5), d10: sumSuper(10), d20: sumSuper(20),
+        mainD1: latest.mainYi, bigD1: latest.bigYi, pct: latest.superPct
       });
     };
 
-    script.src = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?cb=${cbName}&lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57&secid=${secid}`;
+    script.src = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?cb=${cbName}&lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&secid=${secid}`;
     script.onerror = () => { cleanup(); resolve({ ok: false, error: '网络或接口拦截' }); };
     document.body.appendChild(script);
   });
@@ -1847,7 +1848,7 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!card) return;
   if (freq !== 'd') {
     currentEmFFSummary = '';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 主力资金流向（仅日线支持）</div><div style="font-size:0.8rem;color:#94a3b8;">当前为分钟周期，请切换日线查看主力资金净流入。</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（仅日线支持）</div><div style="font-size:0.8rem;color:#94a3b8;">当前为分钟周期，请切换日线查看超大单净流入。</div>`;
     return;
   }
   const ff = await fetchEastmoneyFundFlowJSONP(tsCode);
@@ -1855,17 +1856,17 @@ async function loadEastmoneyFFCard(tsCode, freq) {
   if (!ff.ok) {
     currentEmFFSummary = '';
     card.style.borderColor = '#64748b';
-    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 主力资金流向（前端直连未获取到）</div><div style="font-size:0.8rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（前端直连未获取到）</div><div style="font-size:0.8rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
     return;
   }
   const fmt = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '亿';
   const col = (v) => v > 0 ? '#f87171' : (v < 0 ? '#34d399' : '#cbd5e1');
-  currentEmFFSummary = `当日${fmt(ff.d1)}(占比${ff.pct.toFixed(2)}%), 5日${fmt(ff.d5)}, 10日${fmt(ff.d10)}, 20日${fmt(ff.d20)}`;
+  currentEmFFSummary = `超大单当日${fmt(ff.d1)}(占比${ff.pct.toFixed(2)}%), 5日${fmt(ff.d5)}, 10日${fmt(ff.d10)}, 20日${fmt(ff.d20)}`;
   card.style.borderColor = '#0ea5e9';
   card.innerHTML = `
-    <div class="py-quant-title" style="color:#38bdf8;">💰 主力资金流向（浏览器直连东方财富 · 截止 ${ff.date} · 超大 ${fmt(ff.superD1)} / 大单 ${fmt(ff.bigD1)}）</div>
+    <div class="py-quant-title" style="color:#38bdf8;">💰 超大单净流入（浏览器直连东方财富 · 截止 ${ff.date} · 主力 ${fmt(ff.mainD1)} / 大单 ${fmt(ff.bigD1)}）</div>
     <div class="ff-grid">
-      <div class="ff-box"><div class="ff-lbl">当日主力 (${ff.pct >= 0 ? '+' : ''}${ff.pct.toFixed(2)}%)</div><b style="color:${col(ff.d1)};">${fmt(ff.d1)}</b></div>
+      <div class="ff-box"><div class="ff-lbl">当日超大单 (${ff.pct >= 0 ? '+' : ''}${ff.pct.toFixed(2)}%)</div><b style="color:${col(ff.d1)};">${fmt(ff.d1)}</b></div>
       <div class="ff-box"><div class="ff-lbl">近 5 日累计</div><b style="color:${col(ff.d5)};">${fmt(ff.d5)}</b></div>
       <div class="ff-box"><div class="ff-lbl">近 10 日累计</div><b style="color:${col(ff.d10)};">${fmt(ff.d10)}</b></div>
       <div class="ff-box"><div class="ff-lbl">近 20 日累计</div><b style="color:${col(ff.d20)};">${fmt(ff.d20)}</b></div>
