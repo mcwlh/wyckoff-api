@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.7.6")
+app = FastAPI(title="A股研判终端", version="7.7.7")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.7.6",
+        "version": "7.7.7",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v776")
+    base_key = (ts_code, freq, "v777")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v776")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v777")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1514,10 +1514,31 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.7.6</title>
+<title>A股研判终端 v7.7.7</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 980px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1320px; margin: 0 auto; padding: 12px 12px calc(86px + env(safe-area-inset-bottom)); line-height: 1.5; font-size: 14.5px; }
+  .app-layout { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 14px; align-items: start; }
+  .side-panel { position: sticky; top: 12px; background: #1e293b; border: 1px solid #334155; border-radius: 10px; padding: 11px; }
+  .side-head { display: flex; justify-content: space-between; align-items: center; font-size: 0.92rem; font-weight: bold; color: #fbbf24; margin-bottom: 8px; }
+  .side-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; margin-bottom: 8px; }
+  .side-tab { min-height: 30px; padding: 4px 0; font-size: 0.78rem; border-radius: 6px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; cursor: pointer; font-weight: 600; }
+  .side-tab.active { background: #0284c7; color: #fff; border-color: #38bdf8; }
+  .side-meta { font-size: 0.74rem; color: #94a3b8; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; }
+  .rank-list { display: flex; flex-direction: column; gap: 5px; min-height: 120px; }
+  .rank-item { background: #0f172a; border: 1px solid #334155; border-radius: 7px; padding: 6px 8px; cursor: pointer; transition: border-color 0.15s, background 0.15s; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+  .rank-item:hover { border-color: #38bdf8; background: #172554; }
+  .rank-left { min-width: 0; }
+  .rank-name { font-size: 0.84rem; font-weight: 700; color: #f8fafc; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .rank-sub { font-size: 0.72rem; color: #94a3b8; display: flex; align-items: center; gap: 4px; margin-top: 2px; }
+  .lb-badge { background: rgba(239,68,68,0.22); border: 1px solid #ef4444; color: #fca5a5; padding: 0 5px; border-radius: 4px; font-size: 0.69rem; font-weight: 700; }
+  .sb-badge { background: rgba(56,189,248,0.14); border: 1px solid rgba(56,189,248,0.4); color: #7dd3fc; padding: 0 4px; border-radius: 4px; font-size: 0.69rem; }
+  .rank-right { text-align: right; flex-shrink: 0; }
+  .rank-val { font-family: ui-monospace, monospace; font-size: 0.84rem; font-weight: 700; }
+  .side-pager { display: flex; justify-content: space-between; align-items: center; margin-top: 8px; gap: 6px; }
+  .side-pager button { min-height: 28px; width: auto; padding: 2px 10px; font-size: 0.75rem; background: #334155; font-weight: normal; }
+  .side-pager button:disabled { opacity: 0.45; cursor: not-allowed; }
+
   h1 { color: #38bdf8; font-size: 1.15rem; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
   .card { background: #1e293b; padding: 12px; border-radius: 10px; margin-bottom: 12px; }
   .control-grid { display: grid; grid-template-columns: 120px 1fr 145px 120px 115px; gap: 8px; margin-bottom: 8px; }
@@ -1578,8 +1599,8 @@ def index_page():
   .llm-title { font-size: 0.88rem; color: #38bdf8; font-weight: bold; margin-bottom: 6px; display: flex; justify-content: space-between; }
   .msg-body strong { color: #fbbf44; }
   .msg-user { background: #172554; padding: 9px 12px; border-radius: 8px; margin: 0 0 10px 24px; border-right: 3px solid #60a5fa; }
-  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); }
-  #chat-inner { max-width: 980px; margin: 0 auto; display: grid; grid-template-columns: 1fr 100px; gap: 8px; }
+  #chat-bar { position: fixed; bottom: 0; left: 0; right: 0; background: #0b1120; border-top: 1px solid #334155; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); z-index: 900; }
+  #chat-inner { max-width: 1320px; margin: 0 auto; display: grid; grid-template-columns: 1fr 100px; gap: 8px; }
 
   #back-top-btn {
     position: fixed; right: 14px; bottom: calc(68px + env(safe-area-inset-bottom));
@@ -1591,6 +1612,10 @@ def index_page():
   }
   #back-top-btn.show { opacity: 1; pointer-events: auto; }
 
+  @media (max-width: 1180px) {
+    .app-layout { grid-template-columns: 1fr; }
+    .side-panel { position: static; }
+  }
   @media (max-width: 780px) {
     .control-grid, .sub-inputs, .mod-grid, .scen-grid { grid-template-columns: 1fr; }
     .ff-grid { grid-template-columns: repeat(2, 1fr) !important; }
@@ -1598,57 +1623,83 @@ def index_page():
 </style>
 </head>
 <body>
-  <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.6</small></span></h1>
-  <div class="card">
-    <div class="control-grid">
-      <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
-      <select id="timeframe">
-        <option value="d:120" selected>日线 · 近120交易日</option>
-        <option value="d:60">日线 · 近60交易日</option>
-        <option value="d:250">日线 · 近250交易日</option>
-        <option value="60:80">60分钟线 · 近80根</option>
-        <option value="30:80">30分钟线 · 近80根</option>
-      </select>
-      <select id="mode">
-        <option value="emotion" selected>🔥 强势情绪模式</option>
-        <option value="steady">🛡️ 稳健波段模式</option>
-      </select>
-      <input id="code" type="password" placeholder="访问密码">
-      <button id="btn" onclick="startAnalysis()">开始研判</button>
-    </div>
-    <div class="sub-inputs">
-      <input id="anchor" type="text" placeholder="可选覆盖波谷低价: 20260409 或 低价">
-      <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看卡位还是破位？）">
-    </div>
-    <div id="hist-bar" style="margin-top:8px;display:none;align-items:center;gap:6px;flex-wrap:wrap;">
-      <span style="font-size:0.78rem;color:#94a3b8;">🕒 最近查询：</span>
-      <div id="hist-list" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
-      <button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="clearHist()">清空记录</button>
-    </div>
-    <div id="progress-wrap" style="display:none;margin-top:8px;">
-      <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:#94a3b8;margin-bottom:4px;">
-        <span id="progress-label">准备中...</span>
-        <span id="progress-timer">0.0s</span>
+  <div class="app-layout">
+    <div class="main-col">
+      <h1><span>📈 A股研判终端 <small style="font-size:0.76rem;color:#34d399;font-weight:normal;">v7.7.7</small></span></h1>
+      <div class="card">
+        <div class="control-grid">
+          <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
+          <select id="timeframe">
+            <option value="d:120" selected>日线 · 近120交易日</option>
+            <option value="d:60">日线 · 近60交易日</option>
+            <option value="d:250">日线 · 近250交易日</option>
+            <option value="60:80">60分钟线 · 近80根</option>
+            <option value="30:80">30分钟线 · 近80根</option>
+          </select>
+          <select id="mode">
+            <option value="emotion" selected>🔥 强势情绪模式</option>
+            <option value="steady">🛡️ 稳健波段模式</option>
+          </select>
+          <input id="code" type="password" placeholder="访问密码">
+          <button id="btn" onclick="startAnalysis()">开始研判</button>
+        </div>
+        <div class="sub-inputs">
+          <input id="anchor" type="text" placeholder="可选覆盖波谷低价: 20260409 或 低价">
+          <input id="question" type="text" placeholder="可选关注点（如：成本XX元，看卡位还是破位？）">
+        </div>
+        <div id="hist-bar" style="margin-top:8px;display:none;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span style="font-size:0.78rem;color:#94a3b8;">🕒 最近查询：</span>
+          <div id="hist-list" style="display:flex;gap:6px;flex-wrap:wrap;flex:1;"></div>
+          <button class="btn-sec" style="min-height:26px;padding:2px 8px;font-size:0.75rem;" onclick="clearHist()">清空记录</button>
+        </div>
+        <div id="progress-wrap" style="display:none;margin-top:8px;">
+          <div style="display:flex;justify-content:space-between;font-size:0.78rem;color:#94a3b8;margin-bottom:4px;">
+            <span id="progress-label">准备中...</span>
+            <span id="progress-timer">0.0s</span>
+          </div>
+          <div style="height:6px;background:#0f172a;border-radius:4px;overflow:hidden;">
+            <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
+          </div>
+        </div>
       </div>
-      <div style="height:6px;background:#0f172a;border-radius:4px;overflow:hidden;">
-        <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
+
+      <div id="status-wrap" class="status-wrap">
+        <div class="meta"><span id="meta-text"></span><button class="btn-sec" onclick="clearView()">清空</button></div>
+        <div id="deg-banner" class="deg-banner"></div>
+        <div id="pct-ruler" class="pct-ruler"></div>
+        <div id="core-ruler" class="core-ruler"></div>
+        <div id="mem-bar" class="mem-bar">
+          <span id="mem-text"></span>
+          <button class="btn-sec" style="min-height:24px;padding:2px 8px;font-size:0.74rem;" onclick="clearStockMemory(currentSymbol)">清除该股记忆</button>
+        </div>
       </div>
-    </div>
-  </div>
 
-  <div id="status-wrap" class="status-wrap">
-    <div class="meta"><span id="meta-text"></span><button class="btn-sec" onclick="clearView()">清空</button></div>
-    <div id="deg-banner" class="deg-banner"></div>
-    <div id="pct-ruler" class="pct-ruler"></div>
-    <div id="core-ruler" class="core-ruler"></div>
-    <div id="mem-bar" class="mem-bar">
-      <span id="mem-text"></span>
-      <button class="btn-sec" style="min-height:24px;padding:2px 8px;font-size:0.74rem;" onclick="clearStockMemory(currentSymbol)">清除该股记忆</button>
+      <div id="evidence-area"></div>
+      <div id="chat-stream"></div>
     </div>
-  </div>
 
-  <div id="evidence-area"></div>
-  <div id="chat-stream"></div>
+    <aside class="side-panel">
+      <div class="side-head">
+        <span>🔥 涨停超大单榜</span>
+        <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="loadZTRank(currentRankDays, true)">刷新</button>
+      </div>
+      <div class="side-tabs">
+        <button class="side-tab active" data-days="3" onclick="loadZTRank(3)">近3日</button>
+        <button class="side-tab" data-days="5" onclick="loadZTRank(5)">近5日</button>
+        <button class="side-tab" data-days="10" onclick="loadZTRank(10)">近10日</button>
+      </div>
+      <div class="side-meta">
+        <span id="rank-status">准备加载...</span>
+        <span>超大单降序</span>
+      </div>
+      <div id="rank-list" class="rank-list"></div>
+      <div class="side-pager">
+        <button id="rank-prev" onclick="changeRankPage(-1)" disabled>上一页</button>
+        <span id="rank-page-info" style="font-size:0.75rem;color:#cbd5e1;">0 / 0</span>
+        <button id="rank-next" onclick="changeRankPage(1)" disabled>下一页</button>
+      </div>
+    </aside>
+  </div>
 
   <button id="back-top-btn" title="回到顶部" onclick="window.scrollTo({top:0,behavior:'smooth'})">↑</button>
 
@@ -1662,6 +1713,183 @@ def index_page():
 <script>
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
+
+// ====== 右侧涨停超大单榜（纯前端 JSONP，服务器 0 压力） ======
+const RANK_PAGE_SIZE = 12;
+let currentRankDays = 3, currentRankPage = 1, currentRankItems = [];
+const rankCache = {}; // { days: { ts, items, daysLoaded } }
+
+function jsonpRequest(url, cbParam = 'cb', timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    const cbName = 'em_jp_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+    const script = document.createElement('script');
+    const sep = url.includes('?') ? '&' : '?';
+    const timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
+    function cleanup() {
+      clearTimeout(timer);
+      try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+      if (script.parentNode) script.parentNode.removeChild(script);
+    }
+    window[cbName] = function (res) { cleanup(); resolve(res); };
+    script.src = `${url}${sep}${cbParam}=${cbName}`;
+    script.onerror = () => { cleanup(); resolve(null); };
+    document.body.appendChild(script);
+  });
+}
+
+function getRecentWeekdays(count = 16) {
+  const dates = [];
+  const d = new Date();
+  while (dates.length < count) {
+    const day = d.getDay();
+    if (day !== 0 && day !== 6) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      dates.push(`${y}${m}${dd}`);
+    }
+    d.setDate(d.getDate() - 1);
+  }
+  return dates;
+}
+
+async function fetchStockSuperFlowSum(code, market, nDays) {
+  const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
+  const url = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=${Math.max(12, nDays + 2)}&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f56,f61&secid=${secid}`;
+  const res = await jsonpRequest(url, 'cb', 4000);
+  const klines = res && res.data && res.data.klines;
+  if (!klines || !klines.length) return 0;
+  return klines.slice(-nDays).reduce((acc, line) => {
+    const parts = line.split(',');
+    return acc + (parseFloat(parts[1]) || 0) / 1e8;
+  }, 0);
+}
+
+async function loadZTRank(days, forceRefresh = false) {
+  currentRankDays = days;
+  currentRankPage = 1;
+  document.querySelectorAll('.side-tab').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.days) === days);
+  });
+
+  const cached = rankCache[days];
+  if (!forceRefresh && cached && (Date.now() - cached.ts < 10 * 60 * 1000)) {
+    currentRankItems = cached.items;
+    document.getElementById('rank-status').innerText = `共 ${currentRankItems.length} 只 (${cached.daysLoaded}日缓存)`;
+    renderRankPage();
+    return;
+  }
+
+  const listEl = document.getElementById('rank-list');
+  const statusEl = document.getElementById('rank-status');
+  statusEl.innerText = `正在拉取近${days}日涨停池...`;
+  listEl.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;text-align:center;padding:24px 0;">正在通过本地网络聚合数据...</div>`;
+
+  const candidates = getRecentWeekdays(days + 8);
+  const stockMap = new Map();
+  let daysLoaded = 0;
+
+  for (const dt of candidates) {
+    if (daysLoaded >= days) break;
+    const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=200&sort=fbt%3Aasc&date=${dt}`;
+    const res = await jsonpRequest(url, 'cb', 4000);
+    const pool = res && res.data && res.data.pool;
+    if (!pool || !pool.length) continue;
+    daysLoaded++;
+    for (const item of pool) {
+      const code = String(item.c || '');
+      if (!code || code.startsWith('8') || code.startsWith('4') || code.startsWith('9')) continue;
+      const lbc = Number(item.lbc || 1);
+      if (!stockMap.has(code)) {
+        stockMap.set(code, {
+          code,
+          name: item.n || code,
+          market: Number(item.m || 0),
+          maxLbc: lbc,
+          ztCount: 1,
+          lastDate: dt,
+          superYi: 0
+        });
+      } else {
+        const cur = stockMap.get(code);
+        cur.maxLbc = Math.max(cur.maxLbc, lbc);
+        cur.ztCount += 1;
+      }
+    }
+  }
+
+  const allStocks = Array.from(stockMap.values());
+  if (!allStocks.length) {
+    statusEl.innerText = '未获取到涨停数据';
+    listEl.innerHTML = `<div style="font-size:0.78rem;color:#fca5a5;text-align:center;padding:20px 0;">暂未获取到东财涨停池（可点右上角刷新重试）</div>`;
+    currentRankItems = [];
+    renderRankPage();
+    return;
+  }
+
+  // 优先取连板/多次涨停股 + 其余活跃股，控制并发数避免浏览器拥堵
+  allStocks.sort((a, b) => (b.maxLbc - a.maxLbc) || (b.ztCount - a.ztCount));
+  const targetStocks = allStocks.slice(0, 60);
+
+  statusEl.innerText = `正在计算 ${targetStocks.length} 只超大单净流入...`;
+  const batchSize = 8;
+  for (let i = 0; i < targetStocks.length; i += batchSize) {
+    const batch = targetStocks.slice(i, i + batchSize);
+    await Promise.all(batch.map(async (st) => {
+      st.superYi = await fetchStockSuperFlowSum(st.code, st.market, days);
+    }));
+  }
+
+  targetStocks.sort((a, b) => b.superYi - a.superYi);
+  currentRankItems = targetStocks;
+  rankCache[days] = { ts: Date.now(), items: targetStocks, daysLoaded };
+  statusEl.innerText = `共 ${targetStocks.length} 只 (${daysLoaded}交易日)`;
+  renderRankPage();
+}
+
+function renderRankPage() {
+  const listEl = document.getElementById('rank-list');
+  const total = currentRankItems.length;
+  const totalPages = Math.max(1, Math.ceil(total / RANK_PAGE_SIZE));
+  if (currentRankPage > totalPages) currentRankPage = totalPages;
+  if (currentRankPage < 1) currentRankPage = 1;
+
+  const start = (currentRankPage - 1) * RANK_PAGE_SIZE;
+  const slice = currentRankItems.slice(start, start + RANK_PAGE_SIZE);
+
+  if (!slice.length) {
+    listEl.innerHTML = `<div style="font-size:0.78rem;color:#94a3b8;text-align:center;padding:18px 0;">暂无数据</div>`;
+  } else {
+    listEl.innerHTML = slice.map((item, idx) => {
+      const rankNum = start + idx + 1;
+      const badge = item.maxLbc >= 2
+        ? `<span class="lb-badge">${item.maxLbc}连板</span>`
+        : `<span class="sb-badge">首板</span>`;
+      const valStr = (item.superYi >= 0 ? '+' : '') + item.superYi.toFixed(2) + '亿';
+      const valCol = item.superYi > 0 ? '#f87171' : (item.superYi < 0 ? '#34d399' : '#cbd5e1');
+      return `
+        <div class="rank-item" onclick="quickRun('${item.code}', document.getElementById('timeframe').value, '', document.getElementById('mode').value)">
+          <div class="rank-left">
+            <div class="rank-name">${rankNum}. ${item.name} <span style="font-size:0.7rem;color:#64748b;font-weight:normal;">${item.code}</span></div>
+            <div class="rank-sub">${badge} <span>${item.ztCount}次涨停</span></div>
+          </div>
+          <div class="rank-right">
+            <div class="rank-val" style="color:${valCol};">${valStr}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('rank-page-info').innerText = total ? `${currentRankPage} / ${totalPages}` : '0 / 0';
+  document.getElementById('rank-prev').disabled = (currentRankPage <= 1 || !total);
+  document.getElementById('rank-next').disabled = (currentRankPage >= totalPages || !total);
+}
+
+function changeRankPage(delta) {
+  currentRankPage += delta;
+  renderRankPage();
+}
 
 window.addEventListener('scroll', () => {
   const bt = document.getElementById('back-top-btn');
@@ -1791,6 +2019,7 @@ window.onload = () => {
   const c = localStorage.getItem('wyckoff_code');
   if (c) document.getElementById('code').value = c;
   renderHist();
+  loadZTRank(3);
 };
 
 function fetchEastmoneyFundFlowJSONP(tsCode) {
