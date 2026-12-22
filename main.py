@@ -1915,17 +1915,35 @@ function getRecentWeekdays(count = 16) {
   return dates;
 }
 
-// 获取单只股票今日实时超大单净流入（与 data.eastmoney.com/zjlx/xxxxxx.html 箭头处同源）
+// 获取单只股票今日实时超大单净流入（修复：用 f48 总成交额计算净比，用 f124 实时时间戳确定交易日期）
 async function fetchStockTodaySuperFlow(code, market) {
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
-  const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f137,f140,f141,f143&secid=${secid}`;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f48,f124,f137,f140,f143&secid=${secid}`;
   for (let attempt = 0; attempt < 2; attempt++) {
     const res = await jsonpRequest(url, 'cb', 5000);
     const d = res && res.data;
     if (d && d.f140 !== undefined && d.f140 !== '-') {
+      const superYuan = parseFloat(d.f140) || 0;
+      const turnoverYuan = parseFloat(d.f48) || 0;
+      const superPct = turnoverYuan > 0 ? (superYuan / turnoverYuan) * 100 : 0;
+      let tradeDate = '';
+      if (d.f124) {
+        const dt = new Date(Number(d.f124) * 1000);
+        const parts = new Intl.DateTimeFormat('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).formatToParts(dt);
+        const y = parts.find(p => p.type === 'year')?.value;
+        const m = parts.find(p => p.type === 'month')?.value;
+        const day = parts.find(p => p.type === 'day')?.value;
+        if (y && m && day) tradeDate = `${y}-${m}-${day}`;
+      }
       return {
-        superYi: (parseFloat(d.f140) || 0) / 1e8,
-        superPct: parseFloat(d.f141) || 0,
+        tradeDate,
+        superYi: superYuan / 1e8,
+        superPct,
         mainYi: (parseFloat(d.f137) || 0) / 1e8,
         bigYi: (parseFloat(d.f143) || 0) / 1e8
       };
@@ -2286,8 +2304,9 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
       d20 = sumSuper(20);
     }
 
-    // 用实时接口覆盖当日值，确保与东财 zjlx 页面箭头处完全一致
+    // 用实时接口覆盖当日值与交易日期，确保与东财 zjlx 页面箭头处完全一致
     if (rt) {
+      if (rt.tradeDate) date = rt.tradeDate;
       d1 = rt.superYi;
       pct = rt.superPct;
       mainD1 = rt.mainYi;
@@ -2314,7 +2333,12 @@ async function loadEastmoneyFFCard(tsCode, freq) {
     card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（前端直连未获取到）</div><div style="font-size:0.78rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
     return;
   }
-  const fmt = (v) => (v >= 0 ? '+' : '') + v.toFixed(2) + '亿';
+  const fmt = (v) => {
+    const sign = v > 0 ? '+' : (v < 0 ? '-' : '');
+    const absYi = Math.abs(v);
+    if (absYi >= 1) return `${sign}${absYi.toFixed(2)}亿`;
+    return `${sign}${(absYi * 1e4).toFixed(2)}万`;
+  };
   const col = (v) => v > 0 ? '#f87171' : (v < 0 ? '#34d399' : '#cbd5e1');
   currentEmFFSummary = `超大单当日${fmt(ff.d1)}(占比${ff.pct.toFixed(2)}%), 5日${fmt(ff.d5)}, 10日${fmt(ff.d10)}, 20日${fmt(ff.d20)}`;
   card.style.borderColor = '#0ea5e9';
