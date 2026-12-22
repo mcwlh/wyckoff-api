@@ -1101,7 +1101,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     em_ff_placeholder = """
     <div id="em-ff-card" class="py-quant-card" style="border-color:#0ea5e9;">
       <div class="py-quant-title" style="color:#38bdf8;">💰 超大单净流入（浏览器直连东方财富 · 正在获取...）</div>
-      <div style="font-size:0.78rem;color:#94a3b8;">正在通过本地网络请求东方财富近 20 日超大单资金流向...</div>
+      <div style="font-size:0.78rem;color:#94a3b8;">正在通过本地网络请求东方财富实时及近 20 日超大单资金流向...</div>
     </div>
     """
 
@@ -1684,9 +1684,8 @@ def index_page():
         <span>🔥 涨停超大单榜</span>
         <div style="display:flex;align-items:center;gap:4px;">
           <select id="rank-auto-interval" onchange="changeRankAutoInterval()" style="min-height:22px;width:auto;padding:0 4px;font-size:0.68rem;background:#0f172a;color:#cbd5e1;border:1px solid #334155;">
-            <option value="180" selected>3分钟</option>
+            <option value="600" selected>10分钟</option>
             <option value="300">5分钟</option>
-            <option value="600">10分钟</option>
             <option value="0">关闭</option>
           </select>
           <button id="rank-auto-btn" class="btn-sec" style="min-height:22px;padding:1px 6px;font-size:0.68rem;" onclick="toggleRankAuto()">暂停</button>
@@ -1725,13 +1724,13 @@ def index_page():
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
-// ====== 右侧涨停超大单榜（纯前端 JSONP + localStorage 智能交易日缓存 + 倒计时自动刷新） ======
+// ====== 右侧涨停超大单榜（纯前端 JSONP + localStorage 智能交易日缓存 + 10分钟倒计时自动刷新） ======
 const RANK_PAGE_SIZE = 20;
-const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v1';
+const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v2';
 let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
 
 let rankAutoEnabled = true;
-let rankCountdownSec = 180;
+let rankCountdownSec = 600;
 let rankCountdownTimer = null;
 let rankIsLoading = false;
 
@@ -1744,7 +1743,7 @@ function formatMMSS(sec) {
 
 function getRankAutoIntervalSec() {
   const el = document.getElementById('rank-auto-interval');
-  return el ? Number(el.value || 0) : 180;
+  return el ? Number(el.value || 0) : 600;
 }
 
 function updateRankCountdownUI() {
@@ -1809,7 +1808,7 @@ function startRankCountdownTicker() {
 function toggleRankAuto() {
   const sel = document.getElementById('rank-auto-interval');
   if (Number(sel.value) === 0) {
-    sel.value = '180';
+    sel.value = '600';
     rankAutoEnabled = true;
     resetRankCountdown();
     return;
@@ -1841,7 +1840,7 @@ function isTradingNowBj() {
 function isRankCacheValid(entry) {
   if (!entry || !entry.items || !entry.items.length || !entry.ts) return false;
   if (isTradingNowBj()) {
-    return (Date.now() - entry.ts) < 3 * 60 * 1000;
+    return (Date.now() - entry.ts) < 10 * 60 * 1000;
   }
   const bjNow = getBjTime();
   const day = bjNow.getDay();
@@ -1916,7 +1915,31 @@ function getRecentWeekdays(count = 16) {
   return dates;
 }
 
+// 获取单只股票今日实时超大单净流入（与 data.eastmoney.com/zjlx/xxxxxx.html 箭头处同源）
+async function fetchStockTodaySuperFlow(code, market) {
+  const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f137,f140,f141,f143&secid=${secid}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await jsonpRequest(url, 'cb', 5000);
+    const d = res && res.data;
+    if (d && d.f140 !== undefined && d.f140 !== '-') {
+      return {
+        superYi: (parseFloat(d.f140) || 0) / 1e8,
+        superPct: parseFloat(d.f141) || 0,
+        mainYi: (parseFloat(d.f137) || 0) / 1e8,
+        bigYi: (parseFloat(d.f143) || 0) / 1e8
+      };
+    }
+    if (attempt === 0) await new Promise(r => setTimeout(r, 300));
+  }
+  return null;
+}
+
 async function fetchStockSuperFlowSum(code, market, nDays) {
+  if (nDays === 1) {
+    const rt = await fetchStockTodaySuperFlow(code, market);
+    if (rt) return rt.superYi;
+  }
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
   const url = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=${Math.max(12, nDays + 2)}&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f56,f61&secid=${secid}`;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -2215,29 +2238,32 @@ window.onload = () => {
 };
 
 function fetchEastmoneyFundFlowJSONP(tsCode) {
-  return new Promise((resolve) => {
+  return new Promise(async (resolve) => {
     const parts = tsCode.split('.');
     if (parts.length !== 2) return resolve({ ok: false, error: '代码格式异常' });
     const [code, suffix] = parts;
-    const secid = (suffix === 'SH' ? '1.' : '0.') + code;
-    const cbName = 'em_ff_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
-    const script = document.createElement('script');
+    const market = suffix === 'SH' ? 1 : 0;
+    const secid = (market === 1 ? '1.' : '0.') + code;
 
-    const timer = setTimeout(() => {
-      cleanup();
-      resolve({ ok: false, error: '请求超时(5s)' });
-    }, 5000);
+    // 并行拉取：① 实时今日超大单（与 data.eastmoney.com/zjlx/xxxxxx.html 箭头处同源）② 近20日历史日K
+    const rtPromise = fetchStockTodaySuperFlow(code, market);
+    const histPromise = jsonpRequest(
+      `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&secid=${secid}`,
+      'cb',
+      5000
+    );
 
-    function cleanup() {
-      clearTimeout(timer);
-      try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
-      if (script.parentNode) script.parentNode.removeChild(script);
+    const [rt, res] = await Promise.all([rtPromise, histPromise]);
+    const klines = res && res.data && res.data.klines;
+
+    if (!rt && (!klines || !klines.length)) {
+      return resolve({ ok: false, error: '东方财富返回空数据' });
     }
 
-    window[cbName] = function (res) {
-      cleanup();
-      const klines = res && res.data && res.data.klines;
-      if (!klines || !klines.length) return resolve({ ok: false, error: '东方财富返回空数据' });
+    let date = new Date().toISOString().slice(0, 10);
+    let d1 = 0, d5 = 0, d10 = 0, d20 = 0, mainD1 = 0, bigD1 = 0, pct = 0;
+
+    if (klines && klines.length) {
       const rows = klines.slice(-20).map(line => {
         const p = line.split(',');
         return {
@@ -2245,22 +2271,30 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
           mainYi: (parseFloat(p[1]) || 0) / 1e8,
           bigYi: (parseFloat(p[4]) || 0) / 1e8,
           superYi: (parseFloat(p[5]) || 0) / 1e8,
-          mainPct: parseFloat(p[6]) || 0,
           superPct: parseFloat(p[10]) || 0
         };
       });
       const latest = rows[rows.length - 1];
+      date = latest.date;
+      d1 = latest.superYi;
+      mainD1 = latest.mainYi;
+      bigD1 = latest.bigYi;
+      pct = latest.superPct;
       const sumSuper = (n) => rows.slice(-n).reduce((a, b) => a + b.superYi, 0);
-      resolve({
-        ok: true, date: latest.date,
-        d1: latest.superYi, d5: sumSuper(5), d10: sumSuper(10), d20: sumSuper(20),
-        mainD1: latest.mainYi, bigD1: latest.bigYi, pct: latest.superPct
-      });
-    };
+      d5 = sumSuper(5);
+      d10 = sumSuper(10);
+      d20 = sumSuper(20);
+    }
 
-    script.src = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?cb=${cbName}&lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&secid=${secid}`;
-    script.onerror = () => { cleanup(); resolve({ ok: false, error: '网络或接口拦截' }); };
-    document.body.appendChild(script);
+    // 用实时接口覆盖当日值，确保与东财 zjlx 页面箭头处完全一致
+    if (rt) {
+      d1 = rt.superYi;
+      pct = rt.superPct;
+      mainD1 = rt.mainYi;
+      bigD1 = rt.bigYi;
+    }
+
+    resolve({ ok: true, date, d1, d5, d10, d20, mainD1, bigD1, pct });
   });
 }
 
