@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.8.0")
+app = FastAPI(title="A股研判终端", version="7.8.1")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.8.0",
+        "version": "7.8.1",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v780")
+    base_key = (ts_code, freq, "v781")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1256,7 +1256,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v780")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v781")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1514,7 +1514,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.8.0</title>
+<title>A股研判终端 v7.8.1</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1340px; margin: 0 auto; padding: 10px 10px calc(76px + env(safe-area-inset-bottom)); line-height: 1.42; font-size: 14px; }
@@ -1625,7 +1625,7 @@ def index_page():
 <body>
   <div class="app-layout">
     <div class="main-col">
-      <h1><span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.8.0</small></span></h1>
+      <h1><span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.8.1</small></span></h1>
       <div class="card">
         <div class="control-grid">
           <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
@@ -1724,9 +1724,9 @@ def index_page():
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
-// ====== 右侧涨停超大单榜（纯前端 JSONP + localStorage 智能交易日缓存 + 10分钟倒计时自动刷新） ======
+// ====== 右侧涨停超大单榜（纯前端 JSONP + 东财 zjlx 同源字段 f66/f267/f164/f174 + 10分钟倒计时自动刷新） ======
 const RANK_PAGE_SIZE = 20;
-const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v2';
+const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v3';
 let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
 
 let rankAutoEnabled = true;
@@ -1915,7 +1915,30 @@ function getRecentWeekdays(count = 16) {
   return dates;
 }
 
-// 获取单只股票今日实时超大单净流入（修复：用 f48 总成交额计算净比，用 f124 实时时间戳确定交易日期）
+// 获取与 data.eastmoney.com/zjlx/detail.html 完全同源的超大单净流入字段
+// 当日: f66 | 3日: f267 | 5日: f164 | 10日: f174
+async function fetchEastmoneyRankMap(nDays) {
+  const fidMap = { 1: 'f66', 3: 'f267', 5: 'f164', 10: 'f174' };
+  const fid = fidMap[nDays] || 'f267';
+  const resultMap = new Map();
+  // 拉取前 200 名（2页），直接覆盖当日/3日/5日/10日资金榜前排，并与涨停池精准匹配
+  for (let pn = 1; pn <= 2; pn++) {
+    const url = `https://push2.eastmoney.com/api/qt/clist/get?fid=${fid}&po=1&pz=100&pn=${pn}&np=1&fltt=2&invt=2&fs=m:0+t:6+f:!2,m:0+t:13+f:!2,m:0+t:80+f:!2,m:1+t:2+f:!2,m:1+t:23+f:!2,m:0+t:7+f:!2,m:1+t:3+f:!2&fields=f12,f14,${fid}`;
+    const res = await jsonpRequest(url, 'cb', 6000);
+    const diff = res && res.data && res.data.diff;
+    if (!diff || !diff.length) break;
+    for (const row of diff) {
+      const code = String(row.f12 || '');
+      const val = row[fid];
+      if (code && val !== undefined && val !== '-') {
+        resultMap.set(code, (parseFloat(val) || 0) / 1e8);
+      }
+    }
+  }
+  return resultMap;
+}
+
+// 获取单只股票今日实时超大单净流入（与 data.eastmoney.com/zjlx/xxxxxx.html 同源）
 async function fetchStockTodaySuperFlow(code, market) {
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f48,f124,f137,f140,f143&secid=${secid}`;
@@ -1997,10 +2020,13 @@ async function loadZTRank(days, forceRefresh = false) {
   const listEl = document.getElementById('rank-list');
   const statusEl = document.getElementById('rank-status');
   const labelDays = days === 1 ? '当日' : `近${days}日`;
-  statusEl.innerText = `拉取${labelDays}涨停池...`;
+  statusEl.innerText = `拉取${labelDays}涨停池与东财榜...`;
   listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:18px 0;">正在通过本地网络聚合数据...</div>`;
 
   try {
+    // 并行拉取东财官方 zjlx 榜单前200名（保证排序与净额 100% 对齐东财页面）
+    const emRankPromise = fetchEastmoneyRankMap(days);
+
     const candidates = getRecentWeekdays(days + 8);
     const stockMap = new Map();
     let daysLoaded = 0;
@@ -2034,6 +2060,7 @@ async function loadZTRank(days, forceRefresh = false) {
       }
     }
 
+    const emRankMap = await emRankPromise;
     const allStocks = Array.from(stockMap.values());
     if (!allStocks.length) {
       statusEl.innerText = '未获取到涨停数据';
@@ -2046,16 +2073,27 @@ async function loadZTRank(days, forceRefresh = false) {
     allStocks.sort((a, b) => (b.maxLbc - a.maxLbc) || (b.ztCount - a.ztCount));
     const targetStocks = allStocks.slice(0, 40);
 
-    const batchSize = 3;
     let okCount = 0;
-    for (let i = 0; i < targetStocks.length; i += batchSize) {
-      const batch = targetStocks.slice(i, i + batchSize);
-      statusEl.innerText = `资金 ${Math.min(i + batchSize, targetStocks.length)}/${targetStocks.length}...`;
+    const needFallback = [];
+    for (const st of targetStocks) {
+      if (emRankMap.has(st.code)) {
+        st.superYi = emRankMap.get(st.code);
+        okCount++;
+      } else {
+        needFallback.push(st);
+      }
+    }
+
+    // 仅对未进东财前200名的涨停股，再走逐只接口兜底
+    const batchSize = 3;
+    for (let i = 0; i < needFallback.length; i += batchSize) {
+      const batch = needFallback.slice(i, i + batchSize);
+      statusEl.innerText = `补全资金 ${Math.min(i + batchSize, needFallback.length)}/${needFallback.length}...`;
       await Promise.all(batch.map(async (st) => {
         st.superYi = await fetchStockSuperFlowSum(st.code, st.market, days);
         if (st.superYi !== null) okCount++;
       }));
-      if (i + batchSize < targetStocks.length) {
+      if (i + batchSize < needFallback.length) {
         await new Promise(r => setTimeout(r, 250));
       }
     }
