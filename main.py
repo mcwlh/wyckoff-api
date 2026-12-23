@@ -1185,27 +1185,29 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
     base_key = (ts_code, freq, "v782")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
-    if base_key in BASE_DF_CACHE:
-        cached_ts, cached_df, cached_source, cached_rt = BASE_DF_CACHE[base_key]
-        if now_ts - cached_ts < ttl:
-            return cached_df, cached_source + " · 缓存", cached_rt
-
     end_dt = get_beijing_now()
     today_str = end_dt.strftime("%Y%m%d")
     trading_now = is_cn_trading_time(end_dt)
+
+    if base_key in BASE_DF_CACHE:
+        cached_ts, cached_df, cached_source, cached_rt = BASE_DF_CACHE[base_key]
+        last_d = str(cached_df.iloc[-1]["trade_date"]) if (freq == "d" and not cached_df.empty) else today_str
+        eff_ttl = ttl if last_d >= today_str else min(ttl, 30)
+        if now_ts - cached_ts < eff_ttl:
+            return cached_df, cached_source + " · 缓存", cached_rt
+
     is_rt = False
 
     if freq == "d":
         s_str = "20210101"
-        # key 区分盘中/盘后，防止盘中剔除当日的 settled 污染盘后
         hist_key = (ts_code, today_str, trading_now)
-        rt_future = FETCH_POOL.submit(fetch_realtime_quote, ts_code, sina_code) if trading_now else None
+        # 无论盘中还是盘后，均并行拉取实时/最新收盘行情作为历史 K 线延迟兜底
+        rt_future = FETCH_POOL.submit(fetch_realtime_quote, ts_code, sina_code)
         hist_df, source = None, ""
 
         if hist_key in HIST_DAY_CACHE:
             c_ts, c_df, c_src = HIST_DAY_CACHE[hist_key]
             has_today = (not c_df.empty and str(c_df.iloc[-1]["trade_date"]) == today_str)
-            # 盘中直接复用 settled；盘后只有包含今天数据或距上次拉取不足60秒时才命中缓存
             if trading_now or has_today or (now_ts - c_ts < 60):
                 hist_df, source = c_df, c_src
 
@@ -1234,7 +1236,10 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
         if rt_future is not None:
             rt_q = rt_future.result()
             if rt_q and not df.empty and str(rt_q["trade_date"]) > str(df.iloc[-1]["trade_date"]):
-                df = pd.concat([df, pd.DataFrame([{k: rt_q[k] for k in ["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]}])], ignore_index=True)
+                df = pd.concat(
+                    [df, pd.DataFrame([{k: rt_q[k] for k in ["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]}])],
+                    ignore_index=True
+                )
                 source = f"{source}+{rt_q['rt_source']}"
                 is_rt = True
     else:
@@ -1266,8 +1271,14 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
         raise HTTPException(status_code=400, detail="不支持的周期类型")
     cache_key = (ts_code, days, freq, anchor.strip(), mode, "v782")
     now_ts = time.time()
-    if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
-        return MARKET_CACHE[cache_key][1]
+    if cache_key in MARKET_CACHE:
+        m_ts, m_res = MARKET_CACHE[cache_key]
+        m_last_d = str((m_res.get("latest_bar") or {}).get("trade_date", ""))
+        today_check = get_beijing_now().strftime("%Y%m%d")
+        m_ttl = get_dynamic_cache_ttl()
+        eff_m_ttl = m_ttl if (freq != "d" or m_last_d >= today_check) else min(m_ttl, 30)
+        if now_ts - m_ts < eff_m_ttl:
+            return m_res
 
     idx_future = FETCH_POOL.submit(fetch_index_benchmark) if freq == "d" else None
 
@@ -1732,7 +1743,6 @@ def index_page():
 let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
-// ====== 右侧涨停超大单榜（纯前端 JSONP + 东财 zjlx 同源字段 f66/f267/f164/f174 + 10分钟倒计时自动刷新） ======
 const RANK_PAGE_SIZE = 20;
 const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v3';
 let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
@@ -1923,13 +1933,10 @@ function getRecentWeekdays(count = 16) {
   return dates;
 }
 
-// 获取与 data.eastmoney.com/zjlx/detail.html 完全同源的超大单净流入字段
-// 当日: f66 | 3日: f267 | 5日: f164 | 10日: f174
 async function fetchEastmoneyRankMap(nDays) {
   const fidMap = { 1: 'f66', 3: 'f267', 5: 'f164', 10: 'f174' };
   const fid = fidMap[nDays] || 'f267';
   const resultMap = new Map();
-  // 拉取前 200 名（2页），直接覆盖当日/3日/5日/10日资金榜前排，并与涨停池精准匹配
   for (let pn = 1; pn <= 2; pn++) {
     const url = `https://push2.eastmoney.com/api/qt/clist/get?fid=${fid}&po=1&pz=100&pn=${pn}&np=1&fltt=2&invt=2&fs=m:0+t:6+f:!2,m:0+t:13+f:!2,m:0+t:80+f:!2,m:1+t:2+f:!2,m:1+t:23+f:!2,m:0+t:7+f:!2,m:1+t:3+f:!2&fields=f12,f14,${fid}`;
     const res = await jsonpRequest(url, 'cb', 6000);
@@ -1946,7 +1953,6 @@ async function fetchEastmoneyRankMap(nDays) {
   return resultMap;
 }
 
-// 获取单只股票今日实时超大单净流入（与 data.eastmoney.com/zjlx/xxxxxx.html 同源）
 async function fetchStockTodaySuperFlow(code, market) {
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f48,f124,f137,f140,f143&secid=${secid}`;
@@ -2032,7 +2038,6 @@ async function loadZTRank(days, forceRefresh = false) {
   listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:18px 0;">正在通过本地网络聚合数据...</div>`;
 
   try {
-    // 并行拉取东财官方 zjlx 榜单前200名（保证排序与净额 100% 对齐东财页面）
     const emRankPromise = fetchEastmoneyRankMap(days);
 
     const candidates = getRecentWeekdays(days + 8);
@@ -2092,7 +2097,6 @@ async function loadZTRank(days, forceRefresh = false) {
       }
     }
 
-    // 仅对未进东财前200名的涨停股，再走逐只接口兜底
     const batchSize = 3;
     for (let i = 0; i < needFallback.length; i += batchSize) {
       const batch = needFallback.slice(i, i + batchSize);
@@ -2309,7 +2313,6 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
     const market = suffix === 'SH' ? 1 : 0;
     const secid = (market === 1 ? '1.' : '0.') + code;
 
-    // 并行拉取：① 实时今日超大单（与 data.eastmoney.com/zjlx/xxxxxx.html 箭头处同源）② 近20日历史日K
     const rtPromise = fetchStockTodaySuperFlow(code, market);
     const histPromise = jsonpRequest(
       `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&secid=${secid}`,
@@ -2350,7 +2353,6 @@ function fetchEastmoneyFundFlowJSONP(tsCode) {
       d20 = sumSuper(20);
     }
 
-    // 用实时接口覆盖当日值与交易日期，确保与东财 zjlx 页面箭头处完全一致
     if (rt) {
       if (rt.tradeDate) date = rt.tradeDate;
       d1 = rt.superYi;
