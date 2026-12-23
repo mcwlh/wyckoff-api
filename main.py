@@ -15,7 +15,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="A股研判终端", version="7.8.1")
+app = FastAPI(title="A股研判终端", version="7.8.2")
 
 app.add_middleware(
     CORSMiddleware,
@@ -68,7 +68,7 @@ def get_dynamic_cache_ttl() -> int:
 def health_check():
     return {
         "status": "ok",
-        "version": "7.8.1",
+        "version": "7.8.2",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -1182,7 +1182,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 FREQ_LABELS = {"d": "日线", "15": "15分钟线", "30": "30分钟线", "60": "60分钟线"}
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v781")
+    base_key = (ts_code, freq, "v782")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     if base_key in BASE_DF_CACHE:
@@ -1197,12 +1197,19 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
 
     if freq == "d":
         s_str = "20210101"
-        hist_key = (ts_code, today_str)
+        # key 区分盘中/盘后，防止盘中剔除当日的 settled 污染盘后
+        hist_key = (ts_code, today_str, trading_now)
         rt_future = FETCH_POOL.submit(fetch_realtime_quote, ts_code, sina_code) if trading_now else None
         hist_df, source = None, ""
+
         if hist_key in HIST_DAY_CACHE:
-            hist_df, source = HIST_DAY_CACHE[hist_key]
-        else:
+            c_ts, c_df, c_src = HIST_DAY_CACHE[hist_key]
+            has_today = (not c_df.empty and str(c_df.iloc[-1]["trade_date"]) == today_str)
+            # 盘中直接复用 settled；盘后只有包含今天数据或距上次拉取不足60秒时才命中缓存
+            if trading_now or has_today or (now_ts - c_ts < 60):
+                hist_df, source = c_df, c_src
+
+        if hist_df is None:
             for fn, label in [
                 (lambda: fetch_from_tencent_qfq(ts_code, sina_code, s_str, today_str), "腾讯前复权"),
                 (lambda: fetch_from_eastmoney_tdx(ts_code, s_str, today_str), "通达信同源"),
@@ -1217,10 +1224,11 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
                 raise HTTPException(status_code=502, detail="前复权行情获取失败")
             if trading_now:
                 settled = hist_df[hist_df["trade_date"].astype(str) < today_str].reset_index(drop=True)
-                HIST_DAY_CACHE[hist_key] = (settled if not settled.empty else hist_df.copy(), source)
-                hist_df = settled if not settled.empty else hist_df.copy()
+                to_cache = settled if not settled.empty else hist_df.copy()
+                HIST_DAY_CACHE[hist_key] = (now_ts, to_cache, source)
+                hist_df = to_cache
             else:
-                HIST_DAY_CACHE[hist_key] = (hist_df.copy(), source)
+                HIST_DAY_CACHE[hist_key] = (now_ts, hist_df.copy(), source)
 
         df = hist_df.copy()
         if rt_future is not None:
@@ -1256,7 +1264,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v781")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v782")
     now_ts = time.time()
     if cache_key in MARKET_CACHE and now_ts - MARKET_CACHE[cache_key][0] < get_dynamic_cache_ttl():
         return MARKET_CACHE[cache_key][1]
@@ -1514,7 +1522,7 @@ def index_page():
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.8.1</title>
+<title>A股研判终端 v7.8.2</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1340px; margin: 0 auto; padding: 10px 10px calc(76px + env(safe-area-inset-bottom)); line-height: 1.42; font-size: 14px; }
@@ -1625,7 +1633,7 @@ def index_page():
 <body>
   <div class="app-layout">
     <div class="main-col">
-      <h1><span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.8.1</small></span></h1>
+      <h1><span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.8.2</small></span></h1>
       <div class="card">
         <div class="control-grid">
           <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
