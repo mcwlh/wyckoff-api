@@ -575,7 +575,6 @@ function saveSnapshot(meta, analysisText) {
   try {
     localStorage.setItem(SNAP_KEY, JSON.stringify(list));
   } catch (e) {
-    // Handle localStorage quota limit by trimming older entries
     while (list.length > 3) {
       list.pop();
       try { localStorage.setItem(SNAP_KEY, JSON.stringify(list)); break; } catch (_) {}
@@ -808,13 +807,45 @@ function normKeyLocal(sym) {
   return code;
 }
 
+async function fetchEastmoneyKlinesJSONP(tsCode, lmt = 800) {
+  const parts = tsCode.split('.');
+  if (parts.length !== 2) return null;
+  const [code, suffix] = parts;
+  const secid = (suffix === 'SH' ? '1.' : '0.') + code;
+  const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${secid}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&klt=101&fqt=1&end=20500101&lmt=${lmt}`;
+  const res = await jsonpRequest(url, 'cb', 4500);
+  const data = res && res.data;
+  const klines = data && data.klines;
+  if (!klines || !klines.length) return null;
+  const rows = [];
+  for (const line of klines) {
+    const p = line.split(',');
+    if (p.length < 9) continue;
+    const vol = (parseFloat(p[5]) || 0) * 100.0;
+    if (vol <= 0) continue;
+    rows.push({
+      trade_date: p[0].replace(/-/g, ''),
+      open: parseFloat(p[1]) || 0,
+      close: parseFloat(p[2]) || 0,
+      high: parseFloat(p[3]) || 0,
+      low: parseFloat(p[4]) || 0,
+      vol,
+      amount: parseFloat(p[6]) || 0,
+      pct_chg: parseFloat(p[8]) || 0
+    });
+  }
+  return rows.length >= 30 ? { name: data.name || '', klines: rows } : null;
+}
+
 async function startAnalysis() {
   const symbol = document.getElementById('symbol').value.trim();
   const [freq, daysStr] = document.getElementById('timeframe').value.split(':');
   const days = parseInt(daysStr);
   const mode = document.getElementById('mode').value;
-  const anchor = document.getElementById('anchor').value.trim();
-  const question = document.getElementById('question').value.trim();
+  const anchorEl = document.getElementById('anchor');
+  const questionEl = document.getElementById('question');
+  const anchor = anchorEl ? anchorEl.value.trim() : '';
+  const question = questionEl ? questionEl.value.trim() : '';
   const code = document.getElementById('code').value.trim();
   if (!symbol) return alert('请输入股票代码');
   if (code) localStorage.setItem('wyckoff_code', code);
@@ -827,12 +858,27 @@ async function startAnalysis() {
   document.getElementById('deg-banner').style.display = 'none';
   document.getElementById('evidence-area').innerHTML = ''; const ef = document.getElementById('ev-fold'); if (ef) { ef.style.display = 'none'; ef.open = false; }
   document.getElementById('chat-stream').innerHTML = '';
-  startProgress('1/3 正在拉取前复权行情、检验龙头基因与回溯...', 25);
+  startProgress('1/3 正在拉取前复权行情、检验龙头基因与回溯...', 15);
 
   try {
+    let client_klines = null, client_name = '', client_source = '';
+    if (freq === 'd') {
+      updateProgress(15, '1/3 正在本地直连东方财富拉取前复权K线...');
+      const emK = await fetchEastmoneyKlinesJSONP(normKeyLocal(symbol), 800);
+      if (emK) {
+        client_klines = emK.klines;
+        client_name = emK.name;
+        client_source = '前端东财直连';
+      }
+    }
+
+    updateProgress(35, '1/3 正在计算指标、检验龙头基因与回溯...');
     const resp = await fetch('/api/analyze_stream', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({symbol, days, freq, mode, anchor, question, code, memory_summary})
+      body: JSON.stringify({
+        symbol, days, freq, mode, anchor, question, code, memory_summary,
+        client_klines, client_name, client_source
+      })
     });
     if (!resp.ok) throw new Error((await resp.json()).detail || '请求失败');
 
