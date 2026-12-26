@@ -1,0 +1,779 @@
+from typing import List, Dict, Any, Optional
+import pandas as pd
+import numpy as np
+
+MODE_LABELS = {"emotion": "强势情绪模式", "steady": "稳健波段模式"}
+
+PCT_LEVEL_SPECS = [
+    (1.000, "0%(波谷低价基准)"), (1.035, "+3.5%(03％首道突破)"), (1.160, "+16%(16％台阶)"),
+    (1.250, "+25%(25％台阶)"), (1.340, "+34%(34％台阶)"), (1.500, "+50%(50％半倍台阶)"),
+    (1.670, "+67%(67％台阶)"), (1.870, "+87%(87％台阶)"), (2.116, "+111.6%(公式翻倍线)"),
+    (2.280, "+128%(128％台阶)"), (3.280, "+228%(228％台阶)"), (3.470, "+247%(247％台阶)"),
+    (4.230, "+323%(323％台阶)"), (5.570, "+457%(457％台阶)"), (6.890, "+589%(589％台阶)"),
+    (7.360, "+636%(636％台阶)"), (8.720, "+772%(772％台阶)"), (9.230, "+823%(823％台阶)"),
+    (10.350, "+935%(935％台阶)")
+]
+
+
+def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, Any]]:
+    highs = df["high"].values
+    lows = df["low"].values
+    dates = df["trade_date"].astype(str).values
+    obvs = df["obv"].values
+    n = len(df)
+    if n < 5:
+        return []
+    pivots: List[Dict[str, Any]] = []
+    trend = 0
+    pivot_idx = 0
+    pivot_price = highs[0]
+    for i in range(1, n):
+        h, l = highs[i], lows[i]
+        if trend == 0:
+            if (h - lows[0]) / lows[0] * 100.0 >= zigzag_pct:
+                pivots.append({"type": "L", "idx": 0, "date": dates[0], "price": float(lows[0]), "obv": float(obvs[0])})
+                trend, pivot_idx, pivot_price = 1, i, h
+            elif (highs[0] - l) / highs[0] * 100.0 >= zigzag_pct:
+                pivots.append({"type": "H", "idx": 0, "date": dates[0], "price": float(highs[0]), "obv": float(obvs[0])})
+                trend, pivot_idx, pivot_price = -1, i, l
+        elif trend == 1:
+            if h >= pivot_price:
+                pivot_idx, pivot_price = i, h
+            elif (pivot_price - l) / pivot_price * 100.0 >= zigzag_pct:
+                pivots.append({"type": "H", "idx": pivot_idx, "date": dates[pivot_idx], "price": float(pivot_price), "obv": float(obvs[pivot_idx])})
+                trend, pivot_idx, pivot_price = -1, i, l
+        elif trend == -1:
+            if l <= pivot_price:
+                pivot_idx, pivot_price = i, l
+            elif (h - pivot_price) / pivot_price * 100.0 >= zigzag_pct:
+                pivots.append({"type": "L", "idx": pivot_idx, "date": dates[pivot_idx], "price": float(pivot_price), "obv": float(obvs[pivot_idx])})
+                trend, pivot_idx, pivot_price = 1, i, h
+    if trend == 1:
+        pivots.append({"type": "H_CUR", "idx": pivot_idx, "date": dates[pivot_idx], "price": float(pivot_price), "obv": float(obvs[pivot_idx])})
+    elif trend == -1:
+        pivots.append({"type": "L_CUR", "idx": pivot_idx, "date": dates[pivot_idx], "price": float(pivot_price), "obv": float(obvs[pivot_idx])})
+    return pivots
+
+
+def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
+    sub = df.tail(bars).reset_index(drop=True)
+    n = len(sub)
+    if n < 15:
+        return {
+            "score": 0, "phase": "样本不足", "tr_low": 0.0, "tr_high": 0.0,
+            "events": [], "latest_status": "K线样本不足，暂无法构建区间事件链",
+            "prompt_block": "【威科夫事件链】样本不足"
+        }
+
+    base_len = max(12, int(n * 0.65))
+    tr_slice = sub.iloc[:base_len]
+    tr_high = round(float(tr_slice["high"].quantile(0.95)), 2)
+    tr_low = round(float(tr_slice["low"].quantile(0.05)), 2)
+    tr_mid = round((tr_high + tr_low) / 2.0, 2)
+    cur_close = round(float(sub.iloc[-1]["close"]), 2)
+
+    events: List[Dict[str, Any]] = []
+    for i in range(5, n):
+        row = sub.iloc[i]
+        d = str(row["trade_date"])
+        c, o, h, l = float(row["close"]), float(row["open"]), float(row["high"]), float(row["low"])
+        vr = float(row["vol_ratio"]) if pd.notna(row["vol_ratio"]) else 1.0
+        up_sh = float(row["upper_shadow"]) if pd.notna(row["upper_shadow"]) else 0.0
+        lo_sh = float(row["lower_shadow"]) if pd.notna(row["lower_shadow"]) else 0.0
+        pct = float(row["pct_chg"]) if pd.notna(row["pct_chg"]) else 0.0
+
+        after_df = sub.iloc[i + 1: min(n, i + 5)]
+        has_follow = len(after_df) >= 2
+        after_closes = after_df["close"].values if len(after_df) > 0 else np.array([])
+
+        if l < tr_low * 0.995 and c >= tr_low * 0.998 and (lo_sh >= 1.5 or c > o):
+            if has_follow and np.all(after_closes >= tr_low * 0.995):
+                conf, ev_score = "已确认(后续未破低点)", 18
+            elif has_follow and np.any(after_closes < l):
+                conf, ev_score = "失效(后续再破震仓低)", -15
+            else:
+                conf, ev_score = "待确认(观察后续2日是否守住下沿)", 6
+            events.append({"date": d, "type": "Spring(震仓)", "detail": f"探低{l:.2f}收回{c:.2f}(下影{lo_sh:.1f}%, 量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+
+        elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
+            if has_follow and np.all(after_closes >= tr_high * 0.99):
+                conf, ev_score = "已确认(回踩不破上沿)", 22
+            elif has_follow and after_closes[-1] < tr_high * 0.985:
+                conf, ev_score = "假突破(后续跌回区间内)", -16
+            else:
+                conf, ev_score = "待确认(看是否站稳上沿)", 10
+            events.append({"date": d, "type": "SOS(强势突破)", "detail": f"放量+{pct:.1f}%收{c:.2f}(量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+
+        elif h > tr_high * 1.002 and c < tr_high and (up_sh >= 1.8 or c < o) and vr >= 1.1:
+            if has_follow and after_closes[-1] < tr_high * 0.97:
+                conf, ev_score = "已确认(后续连续回落)", -20
+            elif has_follow and after_closes[-1] > h:
+                conf, ev_score = "失效(被强力反包创新高)", 12
+            else:
+                conf, ev_score = "待确认(警惕次日低走)", -10
+            events.append({"date": d, "type": "UT(上冲回落)", "detail": f"冲高{h:.2f}回落{c:.2f}(上影{up_sh:.1f}%, 量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+
+        elif c < tr_low * 0.99 and pct <= -2.0 and vr >= 1.15:
+            if has_follow and np.all(after_closes <= tr_low * 1.005):
+                conf, ev_score = "已确认(反抽无力)", -22
+            elif has_follow and after_closes[-1] > tr_low * 1.01:
+                conf, ev_score = "修复(快速拉回区间)", 8
+            else:
+                conf, ev_score = "待确认(观察反抽能否收复)", -12
+            events.append({"date": d, "type": "SOW(弱势破位)", "detail": f"放量{pct:.1f}%收{c:.2f}(量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+
+        elif i >= n - 12 and l <= tr_mid and c >= tr_low and vr <= 0.78 and pct > -1.0:
+            events.append({"date": d, "type": "ST/LPS(缩量测试)", "detail": f"缩量回踩{c:.2f}(量比{vr:.2f})", "confirm": "良性洗盘信号" if c >= o else "观察放量阳线", "score": 8, "idx": i})
+
+    chain = events[-4:]
+    raw_score = sum(e["score"] for e in chain)
+    if cur_close > tr_high:
+        raw_score += 8
+        phase = "区间上沿突破/Markup观察"
+    elif cur_close < tr_low:
+        raw_score -= 10
+        phase = "区间下沿破位/Markdown警戒"
+    elif cur_close >= tr_mid:
+        phase = "交易区间上半部(偏强蓄势/派发博弈)"
+    else:
+        phase = "交易区间下半部(偏弱测试/吸筹博弈)"
+
+    score = max(-30, min(30, raw_score))
+    chain_str = " → ".join([f"{e['date']} {e['type']}[{e['confirm']}]" for e in chain]) if chain else "近45日未触发极端刺穿/突破事件，处于区间内常规换手"
+    prompt_block = f"交易区间TR:[{tr_low:.2f} ~ {tr_high:.2f}元](中枢{tr_mid:.2f}元) ｜ 当前相位:{phase} ｜ 事件链:{chain_str} ｜ 威科夫证据分:{score:+d}"
+
+    return {
+        "score": score, "phase": phase, "tr_low": tr_low, "tr_high": tr_high,
+        "tr_mid": tr_mid, "events": chain, "chain_str": chain_str, "prompt_block": prompt_block
+    }
+
+
+def analyze_dow_structure(df: pd.DataFrame, freq: str = "d") -> Dict[str, Any]:
+    zz_pct = 9.0 if freq == "d" else 3.0
+    sub = df.tail(360 if freq == "d" else 160).reset_index(drop=True)
+    pivots = find_zigzag_pivots(sub, zigzag_pct=zz_pct)
+    cur_close = round(float(sub.iloc[-1]["close"]), 2)
+    prev_close = round(float(sub.iloc[-2]["close"]), 2) if len(sub) >= 2 else cur_close
+
+    if len(pivots) < 4:
+        return {
+            "score": 0, "state": "样本较短/趋势酝酿", "evolution": "波段拐点不足",
+            "breakout_status": "待观察", "defense_main": cur_close, "defense_sub": cur_close,
+            "neck_high": cur_close, "vol_verify": "样本不足",
+            "prompt_block": "【道氏结构】波段拐点较少，暂按均线与台阶线主导"
+        }
+
+    hs = [p for p in pivots if p["type"].startswith("H")]
+    ls = [p for p in pivots if p["type"].startswith("L")]
+    conf_hs = [p for p in pivots if p["type"] == "H"]
+    conf_ls = [p for p in pivots if p["type"] == "L"]
+
+    h_tags = []
+    for i in range(1, min(len(hs), 4)):
+        p1, p2 = hs[-len(hs) + i - 1], hs[-len(hs) + i]
+        h_tags.append("HH" if p2["price"] > p1["price"] * 1.005 else ("LH" if p2["price"] < p1["price"] * 0.995 else "EH"))
+    l_tags = []
+    for i in range(1, min(len(ls), 4)):
+        p1, p2 = ls[-len(ls) + i - 1], ls[-len(ls) + i]
+        l_tags.append("HL" if p2["price"] > p1["price"] * 1.005 else ("LL" if p2["price"] < p1["price"] * 0.995 else "EL"))
+
+    last_h_tag = h_tags[-1] if h_tags else "EH"
+    last_l_tag = l_tags[-1] if l_tags else "EL"
+    prev_h_tag = h_tags[-2] if len(h_tags) >= 2 else last_h_tag
+
+    defense_main = round(conf_ls[-1]["price"], 2) if conf_ls else round(ls[-1]["price"], 2)
+    defense_main_dt = conf_ls[-1]["date"] if conf_ls else ls[-1]["date"]
+    defense_sub = round(conf_ls[-2]["price"], 2) if len(conf_ls) >= 2 else defense_main
+    neck_high = round(conf_hs[-1]["price"], 2) if conf_hs else round(hs[-1]["price"], 2)
+    neck_high_dt = conf_hs[-1]["date"] if conf_hs else hs[-1]["date"]
+
+    if cur_close > neck_high * 1.005:
+        if prev_close <= neck_high:
+            breakout_status, bo_score = f"⚡刚突破前高颈线({neck_high}元)", 10
+        else:
+            breakout_status, bo_score = f"✅站稳前高颈线({neck_high}元上方)", 12
+    elif cur_close < defense_main * 0.995:
+        breakout_status, bo_score = f"❌跌破核心防守低点({defense_main}元)", -18
+    else:
+        breakout_status, bo_score = f"⏳运行于防守({defense_main}元)~颈线({neck_high}元)箱体内", 0
+
+    if cur_close < defense_main:
+        state, evolution, base_score = "多头破位/空头主导", f"序列演变({''.join(h_tags[-2:])}/{''.join(l_tags[-2:])}) → 已击穿最近有效波谷", -12
+    elif last_h_tag == "HH" and last_l_tag == "HL":
+        if prev_h_tag == "HH":
+            state, evolution, base_score = "标准多头延续(HH+HL)", "连续抬高序列 → 多头结构完整", 16
+        else:
+            state, evolution, base_score = "由震荡/偏空转多确认", f"高点由{prev_h_tag}转HH且低点抬高HL", 12
+    elif last_h_tag == "LH" and last_l_tag == "LL":
+        state, evolution, base_score = "标准空头延续(LH+LL)", "连续下移序列 → 空头结构压制", -16
+    elif last_h_tag == "LH" and last_l_tag == "HL":
+        state, evolution, base_score = "收敛蓄势/方向抉择(LH+HL)", "波动率收窄，等待放量突破颈线或跌破下沿", 0
+    else:
+        state, evolution, base_score = "宽幅震荡过渡", f"峰谷交错({'/'.join(h_tags[-2:])} · {'/'.join(l_tags[-2:])})", 0
+
+    segs = []
+    for i in range(len(pivots) - 1):
+        ps, pe = pivots[i], pivots[i + 1]
+        if pe["price"] > ps["price"]:
+            segs.append(float(sub.iloc[ps["idx"]:pe["idx"] + 1]["vol"].mean()))
+    if len(segs) >= 2 and segs[-2] > 0:
+        v_chg = round((segs[-1] - segs[-2]) / segs[-2] * 100.0, 1)
+        if v_chg >= 10:
+            vol_verify, v_score = f"✅量随势增({v_chg:+.1f}%)", 6
+        elif v_chg <= -15:
+            vol_verify, v_score = f"⚠️量能衰减({v_chg:+.1f}%)", -6
+        else:
+            vol_verify, v_score = f"量能持平({v_chg:+.1f}%)", 0
+    else:
+        vol_verify, v_score = "上升段量能样本不足", 0
+
+    score = max(-30, min(30, base_score + bo_score + v_score))
+    prompt_block = (
+        f"结构状态:{state} ｜ 演变:{evolution} ｜ 突破状态:{breakout_status} ｜ "
+        f"主防守位:{defense_main}元({defense_main_dt})/次防守位:{defense_sub}元 ｜ 颈线:{neck_high}元({neck_high_dt}) ｜ "
+        f"量能验证:{vol_verify} ｜ 道氏证据分:{score:+d}"
+    )
+
+    return {
+        "score": score, "state": state, "evolution": evolution, "breakout_status": breakout_status,
+        "defense_main": defense_main, "defense_main_dt": defense_main_dt, "defense_sub": defense_sub,
+        "neck_high": neck_high, "neck_high_dt": neck_high_dt, "vol_verify": vol_verify,
+        "pivots": pivots, "prompt_block": prompt_block
+    }
+
+
+def analyze_elliott_candidates(df: pd.DataFrame, freq: str = "d") -> Dict[str, Any]:
+    zz_pct = 10.0 if freq == "d" else 3.5
+    sub = df.tail(360 if freq == "d" else 160).reset_index(drop=True)
+    pivots = find_zigzag_pivots(sub, zigzag_pct=zz_pct)
+
+    if len(pivots) < 5:
+        return {
+            "score": 0, "best_name": "样本不足/非标准波段", "best_conf": 0,
+            "candidates": [], "fib_notes": "样本不足",
+            "prompt_block": "【波浪候选】波段样本不足，排除机械数浪"
+        }
+
+    segs = []
+    for i in range(len(pivots) - 1):
+        ps, pe = pivots[i], pivots[i + 1]
+        bars = max(1, pe["idx"] - ps["idx"])
+        avg_v = round(float(sub.iloc[ps["idx"]:pe["idx"] + 1]["vol"].mean()) / 10000.0, 2)
+        chg = round((pe["price"] - ps["price"]) / ps["price"] * 100.0, 2)
+        segs.append({
+            "dir": "升" if pe["price"] >= ps["price"] else "跌",
+            "sp": round(ps["price"], 2), "ep": round(pe["price"], 2),
+            "chg": chg, "diff": round(abs(pe["price"] - ps["price"]), 2),
+            "bars": bars, "avg_v": avg_v
+        })
+
+    recent = segs[-5:]
+    candidates = []
+
+    if len(recent) == 5 and recent[0]["dir"] == "升" and recent[2]["dir"] == "升" and recent[4]["dir"] == "升":
+        w1, w2, w3, w4, w5 = recent
+        fails = []
+        r2 = round(w2["diff"] / w1["diff"] * 100, 1) if w1["diff"] > 0 else 999
+        if w2["ep"] <= w1["sp"]: fails.append("违反铁律1:浪2跌破浪1起点")
+        if w3["diff"] < min(w1["diff"], w5["diff"]): fails.append("违反铁律2:浪3为最短推动浪")
+        if w4["ep"] < w1["ep"]: fails.append("违反铁律3:浪4重叠浪1高点(排除标准推动，降级为楔形/震荡)")
+        vol_fade = w5["avg_v"] < w3["avg_v"] * 0.85
+        conf = max(10, 82 - len(fails) * 28 - (10 if vol_fade else 0))
+        note = f"浪2回撤{r2}%；浪3/浪1={round(w3['diff']/max(0.01,w1['diff']),2)}x" + ("；⚠️浪5量能低于浪3" if vol_fade else "")
+        candidates.append({
+            "name": "候选A: 5浪推动末端" if not fails else "候选A: 非标准5浪(已触排除)",
+            "status": "优先参考" if not fails else "降级/排除",
+            "conf": conf, "rule_check": note,
+            "exclude_reason": "；".join(fails) if fails else "通过三大铁律基础校验",
+            "bias_score": 4 if (not fails and not vol_fade) else -6
+        })
+
+    if len(recent) >= 4:
+        s1, s2, s3, s4 = recent[-4:]
+        if s1["dir"] == "升" and s2["dir"] == "跌" and s3["dir"] == "升" and s4["dir"] == "跌":
+            fails = []
+            r2 = round(s2["diff"] / s1["diff"] * 100, 1) if s1["diff"] > 0 else 999
+            r4 = round(s4["diff"] / s3["diff"] * 100, 1) if s3["diff"] > 0 else 999
+            if s2["ep"] <= s1["sp"]: fails.append("浪2破浪1起点")
+            if s4["ep"] < s1["ep"]: fails.append("浪4破浪1高点(非标准4浪)")
+            if r4 > 61.8: fails.append(f"回撤过深({r4}%>61.8%)")
+            conf = max(15, 85 - len(fails) * 25)
+            candidates.append({
+                "name": "候选B: 4浪回调蓄势/切入5浪起点",
+                "status": "优先参考" if not fails else "降级/排除",
+                "conf": conf, "rule_check": f"浪2回撤{r2}%；当前回撤浪3的{r4}%",
+                "exclude_reason": "；".join(fails) if fails else "守住1浪高点与0.618黄金分割",
+                "bias_score": 12 if not fails else -4
+            })
+        elif s2["dir"] == "升" and s3["dir"] == "跌" and s4["dir"] == "升":
+            r2 = round(s3["diff"] / s2["diff"] * 100, 1) if s2["diff"] > 0 else 999
+            is_bo = s4["ep"] > s2["ep"]
+            candidates.append({
+                "name": "候选B: 3浪主升推进" if is_bo else "候选B: B浪反抽(未过前高)",
+                "status": "优先参考" if is_bo else "次要候选",
+                "conf": 80 if is_bo else 55,
+                "rule_check": f"前浪回撤{r2}%；{'已突破' if is_bo else '暂未突破'}前高{s2['ep']}元",
+                "exclude_reason": "无铁律冲突" if is_bo else "未过前高暂不排除B浪反抽陷阱",
+                "bias_score": 18 if is_bo else -2
+            })
+
+    last_up = next((s for s in reversed(recent) if s["dir"] == "升"), recent[-1])
+    fib_382 = round(last_up["ep"] - last_up["diff"] * 0.382, 2)
+    fib_500 = round(last_up["ep"] - last_up["diff"] * 0.500, 2)
+    fib_618 = round(last_up["ep"] - last_up["diff"] * 0.618, 2)
+    fib_ext = round(last_up["ep"] + last_up["diff"] * 0.382, 2)
+    fib_notes = f"0.382={fib_382} / 0.500={fib_500} / 0.618={fib_618} / 扩展={fib_ext}"
+
+    candidates.append({
+        "name": "候选C: 复合调整/箱体震荡浪",
+        "status": "备选对照", "conf": 50 if len(candidates) == 0 else 45,
+        "rule_check": f"以最近升浪({last_up['sp']}→{last_up['ep']})做斐波那契约束",
+        "exclude_reason": "仅当放量有效突破前高且量价齐升时排除", "bias_score": 0
+    })
+
+    candidates.sort(key=lambda x: x["conf"], reverse=True)
+    best = candidates[0]
+    score = max(-20, min(20, best["bias_score"]))
+    cand_str = " ｜ ".join([f"{c['name']}({c['conf']}%, {c['status']}, 校验:{c['rule_check']}, 排除:{c['exclude_reason']})" for c in candidates[:3]])
+    prompt_block = f"首选:{best['name']}({best['conf']}%) ｜ 候选对照:{cand_str} ｜ 斐波那契:{fib_notes} ｜ 波浪证据分:{score:+d}"
+
+    return {
+        "score": score, "best_name": best["name"], "best_conf": best["conf"],
+        "candidates": candidates[:3], "fib_notes": fib_notes,
+        "fib_382": fib_382, "fib_500": fib_500, "fib_618": fib_618, "prompt_block": prompt_block
+    }
+
+
+def analyze_obv_joint(df: pd.DataFrame, dow_pivots: List[Dict[str, Any]]) -> Dict[str, Any]:
+    if len(df) < 25:
+        return {"score": 0, "verdict": "样本不足", "swing_div": "无", "vol_trend": "平", "prompt_block": "【OBV】样本不足"}
+
+    cur_obv = float(df.iloc[-1]["obv"])
+    obv_ma10 = float(df.iloc[-1]["obv_ma10"])
+    obv_ma10_prev = float(df.iloc[-6]["obv_ma10"]) if pd.notna(df.iloc[-6]["obv_ma10"]) else obv_ma10
+    obv_slope = "向上" if obv_ma10 > obv_ma10_prev * 1.002 else ("向下" if obv_ma10 < obv_ma10_prev * 0.998 else "走平")
+
+    hs = [p for p in dow_pivots if p["type"].startswith("H")]
+    ls = [p for p in dow_pivots if p["type"].startswith("L")]
+    swing_div, div_score = "摆动级未见显著背离", 0
+
+    if len(hs) >= 2:
+        h1, h2 = hs[-2], hs[-1]
+        if h2["price"] > h1["price"] * 1.01 and h2["obv"] < h1["obv"]:
+            swing_div, div_score = f"⚠️摆动级顶背离(高点{h1['price']:.2f}→{h2['price']:.2f}抬高，但OBV由{h1['obv']:.0f}降至{h2['obv']:.0f})", -16
+        elif h2["price"] > h1["price"] * 1.01 and h2["obv"] > h1["obv"]:
+            swing_div, div_score = "✅摆动级量价同步新高(高点与OBV双升)", 12
+
+    if div_score == 0 and len(ls) >= 2:
+        l1, l2 = ls[-2], ls[-1]
+        if l2["price"] < l1["price"] * 0.99 and l2["obv"] > l1["obv"]:
+            swing_div, div_score = f"🔥摆动级底背离(低点{l1['price']:.2f}→{l2['price']:.2f}下移，但OBV由{l1['obv']:.0f}抬高至{l2['obv']:.0f})", 14
+        elif l2["price"] < l1["price"] * 0.99 and l2["obv"] < l1["obv"]:
+            swing_div, div_score = "❌摆动级价跌量潮新低(空头资金共振)", -12
+
+    ma5_v = float(df["vol"].tail(5).mean())
+    ma20_v = float(df["vol"].tail(20).mean())
+    vol_trend = "放量推进" if ma5_v > ma20_v * 1.15 else ("缩量整理" if ma5_v < ma20_v * 0.85 else "量能平稳")
+    above_obv_ma = cur_obv >= obv_ma10
+
+    trend_score = (6 if above_obv_ma else -6) + (4 if obv_slope == "向上" else (-4 if obv_slope == "向下" else 0))
+    score = max(-25, min(25, div_score + trend_score))
+    verdict = "OBV资金共振偏多" if score >= 10 else ("OBV顶背离/资金流出预警" if score <= -10 else "OBV多空拉锯/中性")
+    prompt_block = f"联合结论:{verdict} ｜ {swing_div} ｜ OBV均线趋势:{obv_slope}({'站上10日OBV' if above_obv_ma else '跌破10日OBV'}) ｜ 5/20均量结构:{vol_trend} ｜ OBV证据分:{score:+d}"
+
+    return {"score": score, "verdict": verdict, "swing_div": swing_div, "obv_slope": obv_slope, "above_obv_ma": above_obv_ma, "vol_trend": vol_trend, "prompt_block": prompt_block}
+
+
+def evaluate_leader_profile(df: pd.DataFrame, freq: str, zt_zb_stats: Dict[str, Any], rs_info: Dict[str, Any], idx_bench: Dict[str, Any]) -> Dict[str, Any]:
+    if freq != "d" or len(df) < 25:
+        return {
+            "score": 0, "tier": "非日线/样本不足", "tier_code": "none",
+            "degraded": False, "degrade_reasons": [], "rr_relaxed": False,
+            "avg_amt_5d_yi": 0.0, "summary": "分钟级或样本不足，不启用龙头基因检验"
+        }
+
+    closes = df["close"].values
+    amounts = df["amount"].values if "amount" in df.columns else (closes * df["vol"].values)
+
+    zt_c = int(zt_zb_stats.get("zt_count", 0))
+    zb_c = int(zt_zb_stats.get("zb_count", 0))
+    touch_c = int(zt_zb_stats.get("touch_count", 0))
+    act_score = min(35, zt_c * 9 + touch_c * 2)
+
+    rs_5d = float(rs_info.get("rs_5d", 0.0)) if rs_info.get("ok") else 0.0
+    rs_20d = float(rs_info.get("rs_20d", 0.0)) if rs_info.get("ok") else 0.0
+    rs_score = max(-15, min(25, int(round(rs_5d * 1.5 + rs_20d * 0.5))))
+
+    recent_20_ret = float((closes[-1] / closes[-21] - 1.0) * 100.0) if len(closes) >= 21 else 0.0
+    anti_drop = 10 if (float(idx_bench.get("pct_5d", 0.0)) < -1.5 and rs_5d > 2.0) else 0
+
+    avg_amt_5d_yi = float(np.mean(amounts[-5:])) / 1e8 if len(amounts) >= 5 else 0.0
+    liq_score = 15 if avg_amt_5d_yi >= 8.0 else (10 if avg_amt_5d_yi >= 3.0 else (4 if avg_amt_5d_yi >= 1.0 else -8))
+
+    last_pct = float(df.iloc[-1]["pct_chg"])
+    prev_pct = float(df.iloc[-2]["pct_chg"]) if len(df) >= 2 else 0.0
+    prev_high = float(df.iloc[-2]["high"]) if len(df) >= 2 else 0.0
+    prev_prev_c = float(df.iloc[-3]["close"]) if len(df) >= 3 else prev_high
+    was_zt_yesterday = (prev_prev_c > 0 and (prev_high - prev_prev_c) / prev_prev_c * 100.0 >= 9.85 and prev_pct < 9.85)
+
+    obv_vals = df["obv"].values
+    obv_2d_down = (len(obv_vals) >= 3 and obv_vals[-1] < obv_vals[-2] < obv_vals[-3])
+    rs_2d_weak = (len(closes) >= 3 and last_pct < float(idx_bench.get("pct_1d", 0.0)) and prev_pct < 0)
+
+    degrade_reasons = []
+    if was_zt_yesterday and last_pct < 5.0:
+        degrade_reasons.append("断板次日未能强力反包(<5%)")
+    if obv_2d_down and rs_2d_weak:
+        degrade_reasons.append("连续2日弱于大盘且OBV代理持续流出")
+
+    degraded = len(degrade_reasons) > 0
+    raw_leader = act_score + rs_score + anti_drop + liq_score - (25 if degraded else 0)
+    score = max(0, min(100, raw_leader))
+
+    if degraded and (zt_c >= 1 or recent_20_ret >= 15.0):
+        tier, tier_code = "曾龙头/掉队熔断", "degraded"
+    elif score >= 65 and zt_c >= 2 and avg_amt_5d_yi >= 3.0:
+        tier, tier_code = "卡位/主升龙头", "leader"
+    elif score >= 42 and touch_c >= 1:
+        tier, tier_code = "身位/补涨梯队", "follower"
+    else:
+        tier, tier_code = "常规/非龙头", "normal"
+
+    rr_relaxed = (tier_code in ("leader", "follower")) and (not degraded)
+    summary = (
+        f"龙头基因{score}分[{tier}] · 近30日封{zt_c}/炸{zb_c} · 5日均额{avg_amt_5d_yi:.1f}亿"
+        + (f" · 🛑熔断({'；'.join(degrade_reasons)})" if degraded else "")
+    )
+    return {
+        "score": score, "tier": tier, "tier_code": tier_code,
+        "degraded": degraded, "degrade_reasons": degrade_reasons,
+        "rr_relaxed": rr_relaxed, "avg_amt_5d_yi": round(avg_amt_5d_yi, 2),
+        "summary": summary
+    }
+
+
+def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: str = "emotion", leader: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    mode = mode if mode in MODE_LABELS else "emotion"
+    leader = leader or {"degraded": False, "rr_relaxed": False, "tier": "常规/非龙头", "degrade_reasons": []}
+    is_emotion = (mode == "emotion")
+    degraded = bool(leader.get("degraded"))
+
+    raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"]
+    pos_score = (8 if core_obs["above_niuxiong"] else -8) + (6 if core_obs["juece_info"]["is_above"] else -6)
+    gross_score = raw_sum + pos_score
+
+    conflicts, penalty = [], 0
+    if dow["score"] >= 8 and obv["score"] <= -10:
+        if is_emotion and not degraded:
+            conflicts.append({"reason": "情绪模式：道氏多头 vs OBV短期背离（按分歧换手观察，降级扣分）", "penalty": -8}); penalty += 8
+        else:
+            conflicts.append({"reason": "道氏多头结构 vs OBV摆动顶背离/资金流出（防虚拉诱多）", "penalty": -18}); penalty += 18
+    if dow["score"] <= -8 and obv["score"] >= 10:
+        conflicts.append({"reason": "道氏偏空破位 vs OBV底背离/资金暗吸（左侧博弈分歧）", "penalty": -12}); penalty += 12
+    if wave["score"] >= 8 and wyckoff["score"] <= -10:
+        conflicts.append({"reason": "波浪候选偏多 vs 威科夫区间出现UT/SOW确认偏空", "penalty": -15}); penalty += 15
+    if core_obs["above_niuxiong"] and not core_obs["juece_info"]["is_above"]:
+        pen = -4 if (is_emotion and not degraded) else -8
+        conflicts.append({"reason": "站上牛熊线但受制于顶格量决策线下方（套牢盘压制）", "penalty": pen}); penalty += abs(pen)
+    if degraded:
+        reasons_txt = "；".join(leader.get("degrade_reasons", [])) or "触发掉队条件"
+        conflicts.append({"reason": f"🛑 龙头身份降级熔断（{reasons_txt}）", "penalty": -15}); penalty += 15
+
+    net_score = max(-100, gross_score - penalty) if gross_score > 0 else (min(100, gross_score + penalty) if gross_score < 0 else 0)
+    if net_score >= 30: bias_label = "🟢 多头共振占优（右侧进攻/逢回踩低吸）"
+    elif net_score >= 10: bias_label = "🟡 温和偏多（控仓试错，等放量确认）"
+    elif net_score <= -30: bias_label = "🔴 空头压制占优（严控风险/逢反抽减仓）"
+    elif net_score <= -10: bias_label = "🟠 偏弱防守（多看少动，等企稳信号）"
+    else: bias_label = "⚪ 多空分歧/高冲突（观望为主，等方向突破）"
+
+    ns_p, nr_p, jc_p, def_p = pct_info["nearest_support"]["price"], pct_info["nearest_resistance"]["price"], core_obs["juece_info"]["juece_price"], dow["defense_main"]
+    cur_c = core_obs["cur_close"]
+    inval_price = min(def_p, ns_p) if cur_c >= def_p else ns_p
+
+    upside = round(nr_p - cur_c, 2)
+    downside = round(cur_c - inval_price, 2)
+    if upside > 0 and downside > 0:
+        rr_ratio = round(upside / downside, 2)
+        if rr_ratio >= 2.0:
+            rr_label = f"✅ 优秀 ({rr_ratio:.2f}:1 · 盈{upside:.2f}/亏{downside:.2f})"
+        elif rr_ratio >= 1.5:
+            rr_label = f"🟡 合理 ({rr_ratio:.2f}:1 · 盈{upside:.2f}/亏{downside:.2f})"
+        elif is_emotion and leader.get("rr_relaxed"):
+            rr_label = f"🟡 情绪溢价博弈 ({rr_ratio:.2f}:1 · 严盯承接与板底)"
+        else:
+            rr_label = f"⚠️ 偏低 ({rr_ratio:.2f}:1 · 只宜低吸不追高)"
+    elif upside <= 0:
+        rr_ratio, rr_label = 0.0, "⚠️ 紧贴/突破前压，重新校准上方目标"
+    else:
+        rr_ratio, rr_label = 0.0, "⚠️ 已处失效位附近或下方，严控止损"
+
+    bull_scenario = f"放量(≥5均量)收盘站稳 {max(nr_p, jc_p):.2f}元（或突破道氏颈线 {dow['neck_high']:.2f}元），且 OBV 保持 10日均线上方，确认多头主升延续。"
+    bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破核心防守位 {def_p:.2f}元 / 下方台阶 {ns_p:.2f}元，确认多头结构破坏、转入防守。"
+    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
+
+    return {
+        "mode": mode, "mode_label": MODE_LABELS[mode],
+        "gross_score": gross_score, "penalty": penalty, "net_score": net_score,
+        "pos_score": pos_score, "bias_label": bias_label, "conflicts": conflicts,
+        "bull_scenario": bull_scenario, "bear_scenario": bear_scenario,
+        "invalidation": invalidation, "inval_price": inval_price,
+        "rr_ratio": rr_ratio, "rr_label": rr_label
+    }
+
+
+def _judge_hit(net_score: int, actual_pct: float) -> str:
+    if net_score >= 10:
+        return "✅ 命中(偏多走强)" if actual_pct > 0 else ("❌ 偏离(偏多走弱)" if actual_pct < -0.5 else "⚪ 持平震荡")
+    elif net_score <= -10:
+        return "✅ 命中(偏空走弱)" if actual_pct < 0 else ("❌ 偏离(偏空反弹)" if actual_pct > 0.5 else "⚪ 持平震荡")
+    else:
+        return "⚪ 观望期(中性分歧)"
+
+
+def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
+    trough_pct = 45.0 if freq == "d" else 12.0
+    latest_idx = len(df) - 1
+    latest_close = float(df.iloc[latest_idx]["close"])
+    recaps = []
+    for offset, label in [(2, "前2日 (T-2)"), (1, "前1日 (T-1)")]:
+        idx = latest_idx - offset
+        next_idx = idx + 1
+        if idx < 34 or next_idx > latest_idx:
+            continue
+        sub_df = df.iloc[:idx + 1].reset_index(drop=True)
+        c_then = float(df.iloc[idx]["close"])
+        d_then = str(df.iloc[idx]["trade_date"])
+
+        core_s = build_unified_core_observation(sub_df)
+        pct_s = compute_pct_levels(sub_df, anchor_input=anchor_input, trough_pct=trough_pct)
+        wyk_s = analyze_wyckoff_chain(sub_df, bars=45)
+        dow_s = analyze_dow_structure(sub_df, freq=freq)
+        wav_s = analyze_elliott_candidates(sub_df, freq=freq)
+        obv_s = analyze_obv_joint(sub_df, dow_s.get("pivots", []))
+        syn_s = compute_synthesis_engine(wyk_s, dow_s, wav_s, obv_s, core_s, pct_s, mode=mode, leader=None)
+
+        next_c = float(df.iloc[next_idx]["close"])
+        next_pct = round((next_c - c_then) / c_then * 100.0, 2) if c_then > 0 else 0.0
+        cum_pct = round((latest_close - c_then) / c_then * 100.0, 2) if c_then > 0 else 0.0
+
+        recaps.append({
+            "label": label, "date": d_then, "close": round(c_then, 2),
+            "net_score": syn_s["net_score"], "bias": syn_s["bias_label"].split("（")[0],
+            "next_pct": next_pct, "cum_pct": cum_pct,
+            "hit_next": _judge_hit(syn_s["net_score"], next_pct),
+            "hit_cum": _judge_hit(syn_s["net_score"], cum_pct),
+            "detail": f"威{wyk_s['score']:+d}/道{dow_s['score']:+d}/浪{wav_s['score']:+d}/OBV{obv_s['score']:+d}"
+        })
+    return recaps
+
+
+def compute_recent_winrate_fast(df: pd.DataFrame, window: int = 60, horizon: int = 5) -> Dict[str, Any]:
+    if len(df) < window + horizon + 5:
+        return {"ok": False, "summary": "历史样本不足"}
+    sub = df.tail(window + horizon).reset_index(drop=True)
+    fwd_ret = (sub["close"].shift(-horizon) / sub["close"] - 1.0) * 100.0
+    bull_cond = (sub["close"] >= sub["niuxiong"]) & (sub["obv"] >= sub["obv_ma10"]) & (sub["ma_score"] >= 50)
+    valid = bull_cond.iloc[:window] & fwd_ret.iloc[:window].notna()
+    hits = fwd_ret.iloc[:window][valid]
+    cnt = int(len(hits))
+    if cnt == 0:
+        return {"ok": True, "count": 0, "win_rate": 0.0, "avg_ret": 0.0, "summary": f"近{window}日无强多头触发样本"}
+    win_rate = round(float((hits > 0).mean() * 100.0), 1)
+    avg_ret = round(float(hits.mean()), 2)
+    tip = "技术规律贴合" if win_rate >= 55 else ("震荡偏妖/谨防假信号" if win_rate < 45 else "胜率中性")
+    return {
+        "ok": True, "count": cnt, "win_rate": win_rate, "avg_ret": avg_ret,
+        "summary": f"近{window}日偏多样本{cnt}次 → 5日胜率{win_rate}% (均收益{avg_ret:+.2f}% · {tip})"
+    }
+
+
+def compute_relative_strength(df: pd.DataFrame, idx_bench: Dict[str, Any]) -> Dict[str, Any]:
+    if not idx_bench.get("ok") or len(df) < 21:
+        return {"ok": False, "rs_5d": 0.0, "rs_20d": 0.0, "summary": "相对强弱暂缺"}
+    closes = df["close"].values
+    s_5d = round((closes[-1] - closes[-6]) / closes[-6] * 100.0, 2)
+    s_20d = round((closes[-1] - closes[-21]) / closes[-21] * 100.0, 2)
+    rs_5d = round(s_5d - float(idx_bench.get("pct_5d", 0.0)), 2)
+    rs_20d = round(s_20d - float(idx_bench.get("pct_20d", 0.0)), 2)
+    tag = "强于大盘" if rs_5d > 1.0 and rs_20d > 0 else ("弱于大盘" if rs_5d < -1.0 and rs_20d < 0 else "同步大盘")
+    return {
+        "ok": True, "rs_5d": rs_5d, "rs_20d": rs_20d,
+        "summary": f"相对上证5日{rs_5d:+.2f}% / 20日{rs_20d:+.2f}% ({tag})"
+    }
+
+
+def find_tdx_troughbars_low(df: pd.DataFrame, zigzag_pct: float = 45.0) -> Optional[Dict[str, Any]]:
+    lows = df["low"].astype(np.float32).values
+    dates = df["trade_date"].astype(str).values
+    n = len(df)
+    if n < 2: return None
+    pct_thresh = float(zigzag_pct) - 1e-3
+    troughs, state, cand_min_idx, cand_min_val, cand_max_idx, cand_max_val = [], 0, 0, float(lows[0]), 0, float(lows[0])
+    ext_idx, ext_val = 0, float(lows[0])
+    for i in range(1, n):
+        v = float(lows[i])
+        if state == 0:
+            if v <= cand_min_val: cand_min_val, cand_min_idx = v, i
+            if v >= cand_max_val: cand_max_val, cand_max_idx = v, i
+            if (v - cand_min_val) / max(1e-6, cand_min_val) * 100.0 >= pct_thresh and cand_min_idx < i:
+                troughs.append({"idx": cand_min_idx, "price": round(float(df["low"].iloc[cand_min_idx]), 2), "date": dates[cand_min_idx], "bars_ago": (n - 1) - cand_min_idx, "confirmed": True})
+                state, ext_idx, ext_val = 1, i, v
+            elif (cand_max_val - v) / max(1e-6, cand_max_val) * 100.0 >= pct_thresh and cand_max_idx < i:
+                state, ext_idx, ext_val = -1, i, v
+        elif state == 1:
+            if v >= ext_val: ext_val, ext_idx = v, i
+            elif (ext_val - v) / max(1e-6, ext_val) * 100.0 >= pct_thresh: state, ext_val, ext_idx = -1, v, i
+        elif state == -1:
+            if v <= ext_val: ext_val, ext_idx = v, i
+            elif (v - ext_val) / max(1e-6, ext_val) * 100.0 >= pct_thresh:
+                troughs.append({"idx": ext_idx, "price": round(float(df["low"].iloc[ext_idx]), 2), "date": dates[ext_idx], "bars_ago": (n - 1) - ext_idx, "confirmed": True})
+                state, ext_val, ext_idx = 1, v, i
+    if state == -1: troughs.append({"idx": ext_idx, "price": round(float(df["low"].iloc[ext_idx]), 2), "date": dates[ext_idx], "bars_ago": (n - 1) - ext_idx, "confirmed": False})
+    elif state == 0: troughs.append({"idx": cand_min_idx, "price": round(float(df["low"].iloc[cand_min_idx]), 2), "date": dates[cand_min_idx], "bars_ago": (n - 1) - cand_min_idx, "confirmed": False})
+    return troughs[-1] if troughs else None
+
+
+def fmt_diff_pct(latest_close: float, target_price: float) -> str:
+    if target_price <= 0: return "0.00%"
+    diff = (latest_close - target_price) / target_price * 100.0
+    sign = "+" if diff > 0 else ""
+    return f"{'高于支撑' if diff >= 0 else '距压力差'}{sign}{diff:.2f}%"
+
+
+def compute_pct_levels(df: pd.DataFrame, anchor_input: str = "", trough_pct: float = 45.0) -> Dict[str, Any]:
+    lows, closes = df["low"].values, df["close"].values
+    dates = df["trade_date"].astype(str).values
+    n = len(df)
+    latest_close = round(float(closes[-1]), 2)
+
+    trough_res = find_tdx_troughbars_low(df, zigzag_pct=trough_pct)
+    if trough_res is not None:
+        base_low, base_date, bars_ago = trough_res["price"], trough_res["date"], trough_res["bars_ago"]
+    else:
+        tb_idx = int(np.argmin(lows))
+        base_low, base_date, bars_ago = round(float(lows[tb_idx]), 2), dates[tb_idx], (n - 1) - tb_idx
+    anchor_mode = "波谷低价"
+
+    clean_anchor = anchor_input.strip().replace("-", "").replace("/", "")
+    if clean_anchor:
+        if len(clean_anchor) == 8 and clean_anchor.isdigit():
+            matched = [i for i, d in enumerate(dates) if d.replace("-", "")[:8] >= clean_anchor]
+            if matched:
+                idx = matched[0]
+                base_low, base_date, bars_ago = round(float(lows[idx]), 2), dates[idx], (n - 1) - idx
+                anchor_mode = f"波谷低价(指定{clean_anchor})"
+        else:
+            try:
+                val = float(anchor_input.strip())
+                if val > 0:
+                    base_low, base_date, bars_ago = round(val, 2), "手动前复权价", -1
+                    anchor_mode = f"波谷低价(手动{base_low}元)"
+            except ValueError:
+                pass
+
+    cur_gain_pct = round((latest_close - base_low) / base_low * 100.0, 2)
+    mid_step = round(base_low - (base_low * 0.876), 4)
+    double_target = round(base_low + mid_step * 9.0, 2)
+    levels = []
+    for m, lbl in PCT_LEVEL_SPECS:
+        p = double_target if abs(m - 2.116) < 1e-6 else round(base_low * m, 2)
+        levels.append({"mult": m, "label": lbl, "price": p, "role": "下方支撑" if p <= latest_close else "上方压力", "diff_desc": fmt_diff_pct(latest_close, p)})
+    below = [lv for lv in levels if lv["price"] <= latest_close]
+    above = [lv for lv in levels if lv["price"] > latest_close]
+    ns = below[-1] if below else levels[0]
+    nr = above[0] if above else levels[-1]
+
+    ui_banner = f"📐 [波谷低价·前复权] {base_low}元 ({base_date} · +{cur_gain_pct}%) ｜ 下方支撑 {ns['price']}元 ｜ 上方压力 {nr['price']}元"
+    prompt_block = f"波谷低价基准:{base_low}元({base_date}, +{cur_gain_pct}%) ｜ 紧邻支撑:{ns['price']}元({ns['diff_desc']}) ｜ 紧邻压力:{nr['price']}元({nr['diff_desc']})"
+    return {
+        "base_low": base_low, "base_date": base_date, "anchor_mode": anchor_mode,
+        "cur_gain_pct": cur_gain_pct, "mid_step": mid_step, "double_target": double_target,
+        "nearest_support": ns, "nearest_resistance": nr,
+        "support_nearby": below[-3:] if below else [], "resistance_nearby": above[:3] if above else [],
+        "ui_banner": ui_banner, "prompt_block": prompt_block
+    }
+
+
+def compute_ma_trend_score(df: pd.DataFrame) -> pd.DataFrame:
+    total = pd.Series(0, index=df.index, dtype="int64")
+    for p, w in [(5, 10), (10, 10), (20, 10), (60, 20), (120, 20), (250, 30)]:
+        df[f"ma{p}"] = df["close"].rolling(p).mean().round(2)
+        df[f"cc_{p}"] = np.where((df[f"ma{p}"] > df[f"ma{p}"].shift(1)).fillna(False), w, 0)
+        total = total + df[f"cc_{p}"]
+    df["ma_score"] = total
+    return df
+
+
+def compute_niuxiong_line(df: pd.DataFrame) -> pd.DataFrame:
+    ahc1 = df["close"] * df["vol"]
+    terms = [(ahc1.ewm(span=p, adjust=False).mean() / df["vol"].ewm(span=p, adjust=False).mean().replace(0, np.nan)) for p in (23, 54, 108, 316)]
+    df["niuxiong"] = (1.06 * (sum(terms) / 4.0).ewm(span=34, adjust=False).mean()).round(2)
+    return df
+
+
+def compute_juece_line(df: pd.DataFrame, window: int = 120) -> Dict[str, Any]:
+    sub = df.tail(window).reset_index(drop=True)
+    max_vol = float(sub["vol"].max())
+    matched = sub.index[sub["vol"] == max_vol].tolist()
+    peak_pos = matched[-1] if matched else len(sub) - 1
+    peak_row = sub.iloc[peak_pos]
+    juece_price = round(float(peak_row["close"]), 2)
+    cur_close = round(float(df.iloc[-1]["close"]), 2)
+    diff_pct = round((cur_close - juece_price) / juece_price * 100.0, 2) if juece_price > 0 else 0.0
+    is_above = cur_close >= juece_price
+    return {
+        "juece_price": juece_price, "peak_date": str(peak_row["trade_date"]),
+        "peak_vol_wan": round(max_vol / 10000.0, 2), "is_above": is_above,
+        "diff_pct": diff_pct, "diff_str": f"{'+' if diff_pct > 0 else ''}{diff_pct}%",
+        "signal_str": f"{'✅站稳线上' if is_above else '❌位于线下'}({'+' if diff_pct > 0 else ''}{diff_pct}%)"
+    }
+
+
+def build_unified_core_observation(df: pd.DataFrame) -> Dict[str, Any]:
+    latest = df.iloc[-1]
+    cur_close = round(float(latest["close"]), 2)
+    cur_vol = float(latest["vol"]) if pd.notna(latest["vol"]) else 0.0
+    ma5_vol = float(latest["vol_ma5"]) if pd.notna(latest["vol_ma5"]) else 0.0
+    ma89_vol = float(latest["vol_ma89"]) if pd.notna(latest["vol_ma89"]) else 0.0
+    ratio_5 = round(cur_vol / ma5_vol, 2) if ma5_vol > 0 else None
+    ratio_89 = round(cur_vol / ma89_vol, 2) if ma89_vol > 0 else None
+    today_score = int(latest["ma_score"])
+    five_days_ago_score = int(df.iloc[-5]["ma_score"]) if len(df) >= 5 else today_score
+    nx_price = float(latest["niuxiong"]) if pd.notna(latest["niuxiong"]) else 0.0
+    nx_diff_pct = round((cur_close - nx_price) / nx_price * 100.0, 2) if nx_price > 0 else 0.0
+    above_nx = cur_close >= nx_price
+    nx_pos_label = f"{'线上走牛' if above_nx else '线下偏熊'}({'+' if nx_diff_pct > 0 else ''}{nx_diff_pct}%)"
+    jc_info = compute_juece_line(df, 120)
+
+    ui_core_banner = (
+        f"🐂🐻 牛熊线:{nx_price}元({nx_pos_label}) ｜ "
+        f"🧭 决策线:{jc_info['juece_price']}元({'站上' if jc_info['is_above'] else '线下'}) ｜ "
+        f"🎯 评分:{today_score}分(5日前{five_days_ago_score}) ｜ "
+        f"📊 5量比:{ratio_5}x · 89量比:{ratio_89}x"
+    )
+    prompt_text = f"牛熊线:{nx_price}元({nx_pos_label}) ｜ 决策线:{jc_info['juece_price']}元({jc_info['signal_str']}) ｜ 均线评分:{today_score}/{five_days_ago_score} ｜ 5均量比:{ratio_5}x, 89均量比:{ratio_89}x"
+    return {
+        "cur_close": cur_close, "ratio_5": ratio_5, "ratio_89": ratio_89,
+        "today_score": today_score, "five_days_ago_score": five_days_ago_score,
+        "niuxiong_price": nx_price, "above_niuxiong": above_nx, "niuxiong_pos_label": nx_pos_label,
+        "juece_info": jc_info, "ui_core_banner": ui_core_banner, "prompt_text": prompt_text
+    }
+
+
+def compute_zt_zb_stats(df: pd.DataFrame, freq: str = "d", window: int = 30) -> Dict[str, Any]:
+    if freq != "d" or len(df) < 2:
+        return {"zt_count": 0, "zb_count": 0, "touch_count": 0, "summary": "分钟级不统计涨跌停"}
+    tmp = df.copy()
+    tmp["prev_close"] = tmp["close"].shift(1)
+    sub = tmp.tail(window).dropna(subset=["prev_close"])
+    zt_count, zb_count = 0, 0
+    for _, row in sub.iterrows():
+        prev_c, high_p, close_p = float(row["prev_close"]), float(row["high"]), float(row["close"])
+        if prev_c <= 0: continue
+        if (high_p - prev_c) / prev_c * 100.0 >= 9.85:
+            if (close_p - prev_c) / prev_c * 100.0 >= 9.85:
+                zt_count += 1
+            else:
+                zb_count += 1
+    touch_count = zt_count + zb_count
+    return {"zt_count": zt_count, "zb_count": zb_count, "touch_count": touch_count, "summary": f"近{window}日涨停{touch_count}次(封{zt_count}/炸{zb_count})"}
