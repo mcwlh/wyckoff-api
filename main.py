@@ -30,7 +30,10 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-app = FastAPI(title="A股研判终端", version="7.8.3")
+APP_VERSION = "7.8.5"
+CACHE_VER = "v785"
+
+app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
 app.add_middleware(
     CORSMiddleware,
@@ -51,15 +54,45 @@ INDEX_HTML = (Path(__file__).parent / "templates" / "index.html").read_text(enco
 def health_check():
     return {
         "status": "ok",
-        "version": "7.8.3",
+        "version": APP_VERSION,
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
     }
 
 
+@app.get("/api/diag_sources")
+def diag_sources():
+    import requests
+    tests = [
+        ("腾讯前复权", "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=sh600980,day,2026-01-01,2026-12-25,10,qfq", {"Referer": "https://gu.qq.com/"}),
+        ("东财前复权", "https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.600980&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53&klt=101&fqt=1&lmt=10", {"Referer": "https://quote.eastmoney.com/"}),
+        ("腾讯实时", "http://qt.gtimg.cn/q=sh600980", {}),
+        ("新浪实时", "http://hq.sinajs.cn/list=sh600980", {"Referer": "https://finance.sina.com.cn"}),
+    ]
+    results = []
+    for name, url, hdr in tests:
+        t0 = time.time()
+        try:
+            r = requests.get(url, headers={"User-Agent": "Mozilla/5.0", **hdr}, timeout=8)
+            results.append({
+                "source": name,
+                "status": r.status_code,
+                "elapsed_sec": round(time.time() - t0, 2),
+                "length": len(r.text),
+                "preview": r.text[:120]
+            })
+        except Exception as e:
+            results.append({
+                "source": name,
+                "error": f"{type(e).__name__}: {str(e)[:120]}",
+                "elapsed_sec": round(time.time() - t0, 2)
+            })
+    return {"version": APP_VERSION, "results": results}
+
+
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v783")
+    base_key = (ts_code, freq, CACHE_VER)
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     end_dt = get_beijing_now()
@@ -146,7 +179,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v783")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, CACHE_VER)
     now_ts = time.time()
     if cache_key in MARKET_CACHE:
         m_ts, m_res = MARKET_CACHE[cache_key]
