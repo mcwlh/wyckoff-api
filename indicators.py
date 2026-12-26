@@ -488,7 +488,19 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
 
     ns_p, nr_p, jc_p, def_p = pct_info["nearest_support"]["price"], pct_info["nearest_resistance"]["price"], core_obs["juece_info"]["juece_price"], dow["defense_main"]
     cur_c = core_obs["cur_close"]
-    inval_price = min(def_p, ns_p) if cur_c >= def_p else ns_p
+
+    # 双轨制止损：稳健模式用大周期结构位，情绪模式锁死最大 -5% 紧止损
+    struct_inval = min(def_p, ns_p) if cur_c >= def_p else ns_p
+    if is_emotion:
+        tight_cap = round(cur_c * 0.95, 2)
+        sup_buf = round(ns_p * 0.985, 2) if ns_p < cur_c else tight_cap
+        inval_price = round(max(struct_inval, sup_buf, tight_cap), 2)
+        if inval_price >= cur_c:
+            inval_price = tight_cap
+        inval_tag = "情绪模式紧止损(≤5%)"
+    else:
+        inval_price = round(struct_inval, 2)
+        inval_tag = "结构防守止损"
 
     upside = round(nr_p - cur_c, 2)
     downside = round(cur_c - inval_price, 2)
@@ -509,7 +521,7 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
 
     bull_scenario = f"放量(≥5均量)收盘站稳 {max(nr_p, jc_p):.2f}元（或突破道氏颈线 {dow['neck_high']:.2f}元），且 OBV 保持 10日均线上方，确认多头主升延续。"
     bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破核心防守位 {def_p:.2f}元 / 下方台阶 {ns_p:.2f}元，确认多头结构破坏、转入防守。"
-    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
+    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（{inval_tag}，且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
 
     return {
         "mode": mode, "mode_label": MODE_LABELS[mode],
