@@ -3,7 +3,7 @@ import json
 import time
 from pathlib import Path
 from datetime import timedelta
-from typing import List, Dict
+from typing import List, Dict, Any, Optional
 import pandas as pd
 import numpy as np
 from fastapi import FastAPI, HTTPException
@@ -30,8 +30,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.8.5"
-CACHE_VER = "v785"
+APP_VERSION = "7.8.6"
+CACHE_VER = "v786"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -91,13 +91,62 @@ def diag_sources():
     return {"version": APP_VERSION, "results": results}
 
 
-def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
+def _enrich_indicators(df: pd.DataFrame, ts_code: str) -> pd.DataFrame:
+    df = lock_tdx_prices(df, ts_code)
+    df = compute_ma_trend_score(df)
+    df = compute_niuxiong_line(df)
+    df["vol_ma5"] = df["vol"].rolling(5).mean()
+    df["vol_ma89"] = df["vol"].rolling(89).mean()
+    df["vol_ratio"] = (df["vol"] / df["vol_ma5"]).round(2)
+    df["vol_ratio89"] = (df["vol"] / df["vol_ma89"]).round(2)
+    df["body_pct"] = ((df["close"] - df["open"]) / df["open"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
+    df["upper_shadow"] = ((df["high"] - np.maximum(df["open"], df["close"])) / df["close"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
+    df["lower_shadow"] = ((np.minimum(df["open"], df["close"]) - df["low"]) / df["close"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
+    p_diff = df["close"].diff().fillna(0)
+    df["obv"] = ((np.where(p_diff > 0, 1, np.where(p_diff < 0, -1, 0)) * df["vol"]).cumsum() / 10000.0).round(2)
+    df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
+    return df
+
+
+def _get_or_build_base_df(
+    ts_code: str,
+    bs_code: str,
+    sina_code: str,
+    freq: str,
+    client_klines: Optional[List[Dict[str, Any]]] = None,
+    client_name: str = "",
+    client_source: str = "前端东财直连"
+) -> tuple:
     base_key = (ts_code, freq, CACHE_VER)
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     end_dt = get_beijing_now()
     today_str = end_dt.strftime("%Y%m%d")
     trading_now = is_cn_trading_time(end_dt)
+
+    # 方案B：优先采用前端 JSONP 直连传来的日线 K 线（绕过海外 Render 机房 IP 拦截）
+    if freq == "d" and client_klines and len(client_klines) >= 30:
+        try:
+            if client_name and client_name.strip():
+                NAME_CACHE[ts_code] = client_name.strip()
+            df = pd.DataFrame(client_klines)
+            df["trade_date"] = df["trade_date"].astype(str).str.replace("-", "")
+            for col in ["open", "high", "low", "close", "vol", "amount", "pct_chg"]:
+                if col in df.columns:
+                    df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df[df["vol"] > 0].sort_values("trade_date").drop_duplicates("trade_date", keep="last").reset_index(drop=True)
+            if "pct_chg" not in df.columns or df["pct_chg"].isna().all():
+                df["pct_chg"] = (df["close"].pct_change().fillna(0.0) * 100.0).round(2)
+            for col in ["open", "high", "low", "close"]:
+                df[col] = df[col].round(4)
+            df["pct_chg"] = df["pct_chg"].round(2)
+            df = df[["trade_date", "open", "high", "low", "close", "vol", "amount", "pct_chg"]]
+            source = client_source or "前端东财直连"
+            df = _enrich_indicators(df, ts_code)
+            BASE_DF_CACHE[base_key] = (now_ts, df, source, trading_now)
+            return df, source, trading_now
+        except Exception as e:
+            print(f"[v{APP_VERSION}] client_klines parse failed for {ts_code}: {e}")
 
     if base_key in BASE_DF_CACHE:
         cached_ts, cached_df, cached_source, cached_rt = BASE_DF_CACHE[base_key]
@@ -156,32 +205,29 @@ def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str)
         df = fetch_from_baostock(bs_code, s_str, today_str, freq=freq)
         source = f"Baostock({FREQ_LABELS[freq]})"
 
-    df = lock_tdx_prices(df, ts_code)
-    df = compute_ma_trend_score(df)
-    df = compute_niuxiong_line(df)
-    df["vol_ma5"] = df["vol"].rolling(5).mean()
-    df["vol_ma89"] = df["vol"].rolling(89).mean()
-    df["vol_ratio"] = (df["vol"] / df["vol_ma5"]).round(2)
-    df["vol_ratio89"] = (df["vol"] / df["vol_ma89"]).round(2)
-    df["body_pct"] = ((df["close"] - df["open"]) / df["open"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
-    df["upper_shadow"] = ((df["high"] - np.maximum(df["open"], df["close"])) / df["close"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
-    df["lower_shadow"] = ((np.minimum(df["open"], df["close"]) - df["low"]) / df["close"].replace(0, np.nan) * 100.0).fillna(0.0).round(2)
-    p_diff = df["close"].diff().fillna(0)
-    df["obv"] = ((np.where(p_diff > 0, 1, np.where(p_diff < 0, -1, 0)) * df["vol"]).cumsum() / 10000.0).round(2)
-    df["obv_ma10"] = df["obv"].rolling(10).mean().round(2)
+    df = _enrich_indicators(df, ts_code)
     BASE_DF_CACHE[base_key] = (now_ts, df, source, is_rt)
     return df, source, is_rt
 
 
 @app.get("/api/wyckoff_data")
-def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str = "", mode: str = "emotion"):
+def get_wyckoff_data(
+    symbol: str,
+    days: int = 120,
+    freq: str = "d",
+    anchor: str = "",
+    mode: str = "emotion",
+    client_klines: Optional[List[Dict[str, Any]]] = None,
+    client_name: str = "",
+    client_source: str = "前端东财直连"
+):
     mode = mode if mode in MODE_LABELS else "emotion"
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
     cache_key = (ts_code, days, freq, anchor.strip(), mode, CACHE_VER)
     now_ts = time.time()
-    if cache_key in MARKET_CACHE:
+    if not client_klines and cache_key in MARKET_CACHE:
         m_ts, m_res = MARKET_CACHE[cache_key]
         m_last_d = str((m_res.get("latest_bar") or {}).get("trade_date", ""))
         today_check = get_beijing_now().strftime("%Y%m%d")
@@ -192,7 +238,12 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
 
     idx_future = FETCH_POOL.submit(fetch_index_benchmark) if freq == "d" else None
 
-    df, source, is_rt = _get_or_build_base_df(ts_code, bs_code, sina_code, freq)
+    df, source, is_rt = _get_or_build_base_df(
+        ts_code, bs_code, sina_code, freq,
+        client_klines=client_klines,
+        client_name=client_name,
+        client_source=client_source
+    )
     name = NAME_CACHE.get(ts_code, "")
     display_title = f"{ts_code} {name}".strip()
 
@@ -238,10 +289,18 @@ class AnalyzeReq(BaseModel):
     question: str = ""
     code: str = ""
     memory_summary: str = ""
+    client_klines: Optional[List[Dict[str, Any]]] = None
+    client_name: str = ""
+    client_source: str = ""
 
 
 def _build_ctx(req: AnalyzeReq) -> tuple:
-    data = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
+    data = get_wyckoff_data(
+        req.symbol, req.days, req.freq, req.anchor, req.mode,
+        client_klines=req.client_klines,
+        client_name=req.client_name,
+        client_source=req.client_source or "前端东财直连"
+    )
     lb, syn, leader = data["latest_bar"], data["syn"], data["leader"]
     recap_txt = " ｜ ".join([
         f"{r['label']}({r['date']})净分{r['net_score']:+d}→次日实际{r['next_pct']:+.2f}%({r['hit_next']})"
