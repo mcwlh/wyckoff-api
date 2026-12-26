@@ -249,7 +249,7 @@ def analyze_stock_stream(req: AnalyzeReq):
             "tier": leader["tier"], "tier_code": leader["tier_code"], "degraded": leader["degraded"],
             "degraded_banner": data["degraded_banner"],
             "data_source": data["data_source"], "latest_date": str(lb["trade_date"]),
-            "latest_close": lb["close"], "net_score": syn["net_score"], "inval_price": syn["inval_price"],
+            "latest_close": lb["close"], "latest_pct": lb.get("pct_chg"), "net_score": syn["net_score"], "inval_price": syn["inval_price"],
             "bias_short": syn["bias_label"].split("（")[0], "zt_zb_summary": data["zt_zb_stats"]["summary"],
             "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
             "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
@@ -289,7 +289,7 @@ def analyze_stock(req: AnalyzeReq):
         "symbol": data["symbol"], "display_title": data["display_title"], "freq": req.freq,
         "mode": data["mode"], "mode_label": data["mode_label"], "leader": data["leader"],
         "degraded_banner": data["degraded_banner"], "data_source": data["data_source"],
-        "latest_date": str(lb["trade_date"]), "latest_close": lb["close"],
+        "latest_date": str(lb["trade_date"]), "latest_close": lb["close"], "latest_pct": lb.get("pct_chg"),
         "zt_zb_summary": data["zt_zb_stats"]["summary"], "pct_banner": data["pct_info"]["ui_banner"],
         "core_banner": data["core_obs"]["ui_core_banner"], "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
