@@ -1,3 +1,4 @@
+import re
 from typing import List, Dict, Any, Optional
 import pandas as pd
 import numpy as np
@@ -148,56 +149,89 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
     }
 
 
+def _extract_event_price(ev: Dict[str, Any], fallback_close: float) -> float:
+    """从威科夫事件 detail 中提取关键触发价（Spring取探低/UT取冲高/SOS与SOW取收盘）"""
+    detail = ev.get("detail", "")
+    ev_type = ev.get("type", "")
+    if "Spring" in ev_type:
+        m = re.search(r"探低(\d+\.\d+)", detail)
+        if m:
+            return float(m.group(1))
+    elif "UT" in ev_type:
+        m = re.search(r"冲高(\d+\.\d+)", detail)
+        if m:
+            return float(m.group(1))
+    m = re.search(r"收(?:回)?(\d+\.\d+)", detail)
+    if m:
+        return float(m.group(1))
+    return fallback_close
+
+
 def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, Any], cur_close: float) -> Dict[str, Any]:
-    """将威科夫事件链与波谷台阶线结合，输出空间+行为共振结论"""
+    """逐个将威科夫事件与波谷台阶线配对，计算卡位偏差与共振结果"""
     events = wyckoff.get("events", [])
+    levels = pct_info.get("levels", [])
     ns_p = float(pct_info["nearest_support"]["price"])
     nr_p = float(pct_info["nearest_resistance"]["price"])
-    tr_low = float(wyckoff.get("tr_low", 0.0))
-    tr_high = float(wyckoff.get("tr_high", 0.0))
 
-    if not events or cur_close <= 0:
+    if not events or not levels or cur_close <= 0:
         return {
             "score": 0,
             "tag": "中性/无事件共振",
-            "anchor_note": f"台阶支撑 {ns_p:.2f} / 压力 {nr_p:.2f}（近期无极端威科夫事件）"
+            "anchor_note": f"台阶支撑 {ns_p:.2f} / 压力 {nr_p:.2f}（近期无极端威科夫事件）",
+            "pairs": []
         }
 
-    latest_ev = events[-1]
-    ev_type = latest_ev.get("type", "")
-    near_sup = abs(cur_close - ns_p) / max(0.01, ns_p) <= 0.035 or (tr_low > 0 and abs(tr_low - ns_p) / max(0.01, ns_p) <= 0.035)
-    near_res = abs(cur_close - nr_p) / max(0.01, nr_p) <= 0.035 or (tr_high > 0 and abs(tr_high - nr_p) / max(0.01, nr_p) <= 0.035)
+    pairs = []
+    for ev in events:
+        ev_type = ev.get("type", "")
+        ev_date = ev.get("date", "")
+        ev_price = _extract_event_price(ev, cur_close)
 
-    if ("Spring" in ev_type or "ST/LPS" in ev_type) and near_sup:
-        return {
-            "score": 10,
-            "tag": "🟢 台阶支撑+威科夫吸筹共振",
-            "anchor_note": f"{ev_type} 发生在台阶支撑 {ns_p:.2f}元附近，洗盘确认度高"
-        }
-    elif "SOS" in ev_type and (cur_close >= nr_p * 0.985 or near_res):
-        return {
-            "score": 12,
-            "tag": "🔥 台阶突破+威科夫SOS共振",
-            "anchor_note": f"{ev_type} 放量穿透台阶 {nr_p:.2f}元附近，右侧进攻有效"
-        }
-    elif "UT" in ev_type and near_res:
-        return {
-            "score": -12,
-            "tag": "🔴 台阶压力+威科夫UT共振",
-            "anchor_note": f"{ev_type} 在台阶压力 {nr_p:.2f}元受阻回落，谨防假突破诱多"
-        }
-    elif "SOW" in ev_type and cur_close < ns_p:
-        return {
-            "score": -12,
-            "tag": "❌ 台阶破位+威科夫SOW共振",
-            "anchor_note": f"{ev_type} 有效击穿台阶 {ns_p:.2f}元，支撑转压力"
-        }
+        nearest_lv = min(levels, key=lambda lv: abs(ev_price - lv["price"]))
+        lv_price = float(nearest_lv["price"])
+        lv_label = nearest_lv["label"]
+        diff_pct = round((ev_price - lv_price) / max(0.01, lv_price) * 100.0, 2)
+        abs_diff = abs(diff_pct)
+
+        if abs_diff <= 1.5:
+            match_tag = "精准卡位"
+        elif abs_diff <= 4.5:
+            match_tag = "有效突破/回踩"
+        else:
+            match_tag = "偏离台阶"
+
+        pairs.append({
+            "date": ev_date,
+            "type": ev_type,
+            "ev_price": ev_price,
+            "lv_label": lv_label,
+            "lv_price": lv_price,
+            "diff_pct": diff_pct,
+            "match_tag": match_tag,
+            "summary": f"{ev_date} {ev_type}({ev_price:.2f}) ↔ {lv_label} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+        })
+
+    latest = pairs[-1]
+    ev_type = latest["type"]
+    if ("Spring" in ev_type or "ST/LPS" in ev_type) and abs(latest["diff_pct"]) <= 4.5:
+        score, tag = 10, f"🟢 台阶支撑+威科夫吸筹共振({latest['match_tag']})"
+    elif "SOS" in ev_type and -1.5 <= latest["diff_pct"] <= 5.0:
+        score, tag = 12, f"🔥 台阶突破+威科夫SOS共振({latest['match_tag']})"
+    elif "UT" in ev_type and abs(latest["diff_pct"]) <= 4.5:
+        score, tag = -12, f"🔴 台阶压力+威科夫UT共振({latest['match_tag']})"
+    elif "SOW" in ev_type and latest["diff_pct"] < 0:
+        score, tag = -12, f"❌ 台阶破位+威科夫SOW共振({latest['match_tag']})"
     else:
-        return {
-            "score": 0,
-            "tag": "⚪ 台阶与事件位置分离",
-            "anchor_note": f"最新事件为 {ev_type}，但未贴近关键台阶({ns_p:.2f}/{nr_p:.2f}元)，按常规换手看"
-        }
+        score, tag = 0, "⚪ 台阶与事件位置分离"
+
+    chain_note = " → ".join([p["summary"] for p in pairs[-4:]])
+    return {
+        "score": score,
+        "tag": tag,
+        "anchor_note": f"最新:{latest['summary']} ｜ 历史卡位:{chain_note}",
+        "pairs": pairs
+    }
 
 
 def analyze_dow_structure(df: pd.DataFrame, freq: str = "d") -> Dict[str, Any]:
@@ -511,7 +545,7 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
     degraded = bool(leader.get("degraded"))
     cur_c = core_obs["cur_close"]
 
-    # 威科夫事件链 × 波谷台阶线共振
+    # 威科夫事件链 × 波谷台阶线逐事件共振
     confluence = analyze_wyckoff_pct_confluence(wyckoff, pct_info, cur_c)
 
     raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"] + confluence["score"]
@@ -758,6 +792,7 @@ def compute_pct_levels(df: pd.DataFrame, anchor_input: str = "", trough_pct: flo
     return {
         "base_low": base_low, "base_date": base_date, "anchor_mode": anchor_mode,
         "cur_gain_pct": cur_gain_pct, "mid_step": mid_step, "double_target": double_target,
+        "levels": levels,
         "nearest_support": ns, "nearest_resistance": nr,
         "support_nearby": below[-3:] if below else [], "resistance_nearby": above[:3] if above else [],
         "ui_banner": ui_banner, "prompt_block": prompt_block
