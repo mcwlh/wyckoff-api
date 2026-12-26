@@ -49,6 +49,9 @@
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 4px 8px; border-radius: 5px; font-size: 0.78rem; font-weight: bold; margin-top: 5px; }
   .core-ruler { background: #064e3b; border: 1px solid #059669; color: #a7f3d0; padding: 4px 8px; border-radius: 5px; font-size: 0.78rem; font-weight: bold; margin-top: 5px; }
   .deg-banner { display: none; background: rgba(153,27,27,0.35); border: 1px solid #ef4444; color: #fecaca; padding: 5px 8px; border-radius: 5px; font-size: 0.79rem; font-weight: bold; margin-top: 5px; }
+  .snap-bar { display: none; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #334155; }
+  .snap-bar label { font-size: 0.74rem; color: #38bdf8; white-space: nowrap; font-weight: 600; }
+  .snap-bar select { min-height: 28px; padding: 2px 6px; font-size: 0.75rem; width: auto; flex: 1; min-width: 220px; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; }
   .mem-bar { display: none; background: rgba(30, 58, 138, 0.25); border: 1px solid #3b82f6; border-radius: 5px; padding: 4px 8px; font-size: 0.75rem; color: #bfdbfe; margin-top: 5px; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
 
   .syn-card { background: #162032; border: 1px solid #2563eb; border-radius: 8px; padding: 9px 10px; margin-bottom: 8px; }
@@ -144,6 +147,13 @@
           <span style="font-size:0.74rem;color:#94a3b8;">🕒 最近：</span>
           <div id="hist-list" style="display:flex;gap:5px;flex-wrap:wrap;flex:1;"></div>
           <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="clearHist()">清空</button>
+        </div>
+        <div id="snap-bar" class="snap-bar">
+          <label for="snap-select">📦 历史快照：</label>
+          <select id="snap-select" onchange="loadSnapshotFromSelect()">
+            <option value="">-- 选择直接回看（不重新请求后端） --</option>
+          </select>
+          <button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="clearSnapshots()">清空快照</button>
         </div>
         <div id="progress-wrap" style="display:none;margin-top:6px;">
           <div style="display:flex;justify-content:space-between;font-size:0.74rem;color:#94a3b8;margin-bottom:3px;">
@@ -745,6 +755,137 @@ function renderMemoryBar(sym) {
   txt.innerHTML = `🧠 <b>已载入该股本地记忆：</b>${sum}`;
 }
 
+const SNAP_KEY = 'wyckoff_snap_v1';
+const SNAP_MAX = 20;
+
+function loadSnapshots() {
+  try { return JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); } catch { return []; }
+}
+
+function saveSnapshot(meta, analysisText) {
+  if (!meta || !meta.symbol) return;
+  const id = `${meta.symbol}_${meta.freq}_${meta.mode}_${meta.latest_date}`;
+  let list = loadSnapshots().filter(x => x.id !== id);
+  const pctNum = (meta.latest_pct !== null && meta.latest_pct !== undefined && !Number.isNaN(Number(meta.latest_pct)))
+    ? Number(meta.latest_pct) : null;
+  list.unshift({
+    id,
+    saved_at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+    meta: {
+      symbol: meta.symbol,
+      display_title: meta.display_title,
+      freq: meta.freq,
+      mode: meta.mode,
+      mode_label: meta.mode_label,
+      tier: meta.tier,
+      degraded: meta.degraded,
+      degraded_banner: meta.degraded_banner,
+      data_source: meta.data_source,
+      latest_date: meta.latest_date,
+      latest_close: meta.latest_close,
+      latest_pct: pctNum,
+      net_score: meta.net_score,
+      inval_price: meta.inval_price,
+      bias_short: meta.bias_short,
+      zt_zb_summary: meta.zt_zb_summary,
+      pct_banner: meta.pct_banner,
+      core_banner: meta.core_banner,
+      quant_tables_html: meta.quant_tables_html,
+      init_prompt: meta.init_prompt,
+      data_elapsed_sec: meta.data_elapsed_sec
+    },
+    analysis: analysisText || ''
+  });
+  if (list.length > SNAP_MAX) list = list.slice(0, SNAP_MAX);
+  try {
+    localStorage.setItem(SNAP_KEY, JSON.stringify(list));
+  } catch (e) {
+    // Handle localStorage quota limit by trimming older entries
+    while (list.length > 3) {
+      list.pop();
+      try { localStorage.setItem(SNAP_KEY, JSON.stringify(list)); break; } catch (_) {}
+    }
+  }
+  renderSnapshotSelect();
+}
+
+function renderSnapshotSelect() {
+  const bar = document.getElementById('snap-bar');
+  const sel = document.getElementById('snap-select');
+  if (!bar || !sel) return;
+  const list = loadSnapshots();
+  if (!list.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const curVal = sel.value;
+  sel.innerHTML = `<option value="">-- 选择直接回看（共 ${list.length} 条，不重新请求后端） --</option>` +
+    list.map((item, idx) => {
+      const m = item.meta;
+      const pctStr = m.latest_pct !== null && m.latest_pct !== undefined
+        ? ` ${(m.latest_pct > 0 ? '+' : '')}${Number(m.latest_pct).toFixed(2)}%` : '';
+      const scoreStr = m.net_score !== undefined ? ` 净分${m.net_score >= 0 ? '+' : ''}${m.net_score}` : '';
+      return `<option value="${idx}">${m.display_title} | ${m.latest_date} | ${Number(m.latest_close).toFixed(2)}元${pctStr}${scoreStr} (${item.saved_at})</option>`;
+    }).join('');
+  if (curVal && Number(curVal) < list.length) sel.value = curVal;
+}
+
+function clearSnapshots() {
+  localStorage.removeItem(SNAP_KEY);
+  renderSnapshotSelect();
+}
+
+function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
+  document.getElementById('status-wrap').style.display = 'block';
+  const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
+    ? Number(p.latest_pct) : null;
+  const pctCls = pctVal > 0 ? 'm-pct-up' : (pctVal < 0 ? 'm-pct-down' : 'm-pct-flat');
+  const pctHtml = pctVal !== null
+    ? `<span class="${pctCls}">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+    : '';
+  const snapBadge = isSnapshot ? `<span style="background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#7dd3fc;padding:0 6px;border-radius:4px;font-size:0.74rem;font-weight:700;">快照 ${savedAt}</span>` : '';
+
+  document.getElementById('meta-text').innerHTML =
+    `<span class="m-title">${p.display_title}</span>` +
+    `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
+    pctHtml +
+    (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
+    snapBadge +
+    `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</span>`;
+
+  const degEl = document.getElementById('deg-banner');
+  if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
+  else { degEl.style.display = 'none'; }
+  document.getElementById('pct-ruler').innerText = p.pct_banner || '';
+  document.getElementById('core-ruler').innerText = p.core_banner || '';
+  document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
+  renderMemoryBar(p.symbol);
+}
+
+function loadSnapshotFromSelect() {
+  const sel = document.getElementById('snap-select');
+  const idx = sel.value;
+  if (idx === '') return;
+  const list = loadSnapshots();
+  const snap = list[Number(idx)];
+  if (!snap) return;
+  stopProgress(true);
+  const p = snap.meta;
+  currentSymbol = p.symbol;
+  currentFreq = p.freq || 'd';
+  currentMode = p.mode || 'emotion';
+  currentEmFFSummary = '';
+  renderMetaHeader(p, true, snap.saved_at);
+  document.getElementById('symbol').value = p.symbol.split('.')[0];
+  if (p.mode) document.getElementById('mode').value = p.mode;
+  const chatEl = document.getElementById('chat-stream');
+  chatEl.innerHTML = `<div class="llm-panel"><div class="llm-title"><span>🎯 实战精炼点评（历史快照）</span><span style="font-size:0.74rem;color:#7dd3fc;">本地回看 · ${snap.saved_at}</span></div><div class="msg-body">${md2html(snap.analysis)}</div></div>`;
+  chatHistory = [{role:'user', content: p.init_prompt || ''}, {role:'assistant', content: snap.analysis || ''}];
+  setChat(true);
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
 function md2html(md) {
   if (!md) return '';
   return md.trim()
@@ -774,6 +915,7 @@ window.onload = () => {
   const c = localStorage.getItem('wyckoff_code');
   if (c) document.getElementById('code').value = c;
   renderHist();
+  renderSnapshotSelect();
   loadZTRank(1);
   startRankCountdownTicker();
 };
@@ -962,6 +1104,7 @@ async function startAnalysis() {
           const tInfo = p.ttft_sec != null ? ` · 首字 ${p.ttft_sec}s` : '';
           if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级 (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s${tInfo}`;
           if (meta) saveStockMemory(meta.symbol, meta.latest_date, meta.latest_close, meta.net_score, meta.bias_short, meta.inval_price, meta.tier, meta.degraded);
+          if (meta) saveSnapshot(meta, p.analysis || txt);
           updateProgress(100, `✅ 完成，总耗时 ${p.elapsed_sec}s`);
           setTimeout(() => stopProgress(true), 800);
           chatHistory = [{role:'user', content:meta.init_prompt}, {role:'assistant', content:p.analysis || txt}];
