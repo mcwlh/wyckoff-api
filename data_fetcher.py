@@ -8,6 +8,9 @@ from requests.adapters import HTTPAdapter
 import pandas as pd
 import baostock as bs
 
+# v7.8.4: 放宽超时 + 缩减冗余历史K线 + 减少Baostock兜底频率
+DATA_FETCHER_VERSION = "7.8.4"
+
 HTTP_SESSION = requests.Session()
 _adapter = HTTPAdapter(pool_connections=20, pool_maxsize=20, max_retries=1)
 HTTP_SESSION.mount("http://", _adapter)
@@ -83,7 +86,7 @@ def fetch_index_benchmark() -> Dict[str, Any]:
         params = {
             "param": f"sh000001,day,{start_dt.strftime('%Y-%m-%d')},{end_dt.strftime('%Y-%m-%d')},40,qfq"
         }
-        resp = HTTP_SESSION.get(url, params=params, timeout=2.5).json()
+        resp = HTTP_SESSION.get(url, params=params, timeout=3.5).json()
         klines = ((resp.get("data") or {}).get("sh000001") or {}).get("day") or []
         if len(klines) >= 21:
             closes = [float(k[2]) for k in klines]
@@ -115,7 +118,7 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
 
     result = None
     try:
-        resp = HTTP_SESSION.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=1.8)
+        resp = HTTP_SESSION.get(f"http://qt.gtimg.cn/q={sina_code}", timeout=2.5)
         resp.encoding = "gbk"
         parts = resp.text.split("~")
         if len(parts) > 37 and parts[1].strip():
@@ -140,7 +143,7 @@ def fetch_realtime_quote(ts_code: str, sina_code: str) -> Optional[Dict[str, Any
     if result is None:
         try:
             headers = {"Referer": "https://finance.sina.com.cn"}
-            resp = HTTP_SESSION.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=1.8)
+            resp = HTTP_SESSION.get(f"http://hq.sinajs.cn/list={sina_code}", headers=headers, timeout=2.5)
             resp.encoding = "gbk"
             if '="' in resp.text:
                 body = resp.text.split('="')[1].split('"')[0]
@@ -172,10 +175,24 @@ def fetch_from_tencent_qfq(ts_code: str, sina_code: str, start_date: str, end_da
     s_fmt = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
     e_fmt = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:]}"
     url = "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"
-    params = {"param": f"{sina_code},day,{s_fmt},{e_fmt},2000,qfq"}
+    # 优化：最多拉取 800 根（足够覆盖 MA250 及回溯），大幅减小海外传输体积
+    params = {"param": f"{sina_code},day,{s_fmt},{e_fmt},800,qfq"}
     headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
-    resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=4.0).json()
-    stock_node = (resp.get("data") or {}).get(sina_code) or {}
+
+    last_err = None
+    resp_json = None
+    for attempt in range(2):
+        try:
+            r = HTTP_SESSION.get(url, params=params, headers=headers, timeout=6.0)
+            resp_json = r.json()
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(0.2)
+    if resp_json is None:
+        raise RuntimeError(f"腾讯前复权请求失败: {last_err}")
+
+    stock_node = (resp_json.get("data") or {}).get(sina_code) or {}
     qt_info = (stock_node.get("qt") or {}).get(sina_code)
     if isinstance(qt_info, list) and len(qt_info) > 1 and str(qt_info[1]).strip():
         NAME_CACHE[ts_code] = str(qt_info[1]).strip()
@@ -212,11 +229,24 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
     params = {
         "secid": secid, "fields1": "f1,f2,f3,f4,f5,f6",
         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
-        "klt": "101", "fqt": "1", "beg": start_date, "end": end_date, "lmt": "10000"
+        "klt": "101", "fqt": "1", "beg": start_date, "end": end_date, "lmt": "800"
     }
     headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
-    resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=3.0).json()
-    data_obj = resp.get("data") or {}
+
+    last_err = None
+    resp_json = None
+    for attempt in range(2):
+        try:
+            r = HTTP_SESSION.get(url, params=params, headers=headers, timeout=5.0)
+            resp_json = r.json()
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(0.2)
+    if resp_json is None:
+        raise RuntimeError(f"东方财富前复权请求失败: {last_err}")
+
+    data_obj = resp_json.get("data") or {}
     klines = data_obj.get("klines") or []
     if not klines:
         raise RuntimeError("东方财富前复权日线返回为空")
@@ -244,6 +274,7 @@ def fetch_from_eastmoney_tdx(ts_code: str, start_date: str, end_date: str) -> pd
 
 
 def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str = "d") -> pd.DataFrame:
+    print(f"[DATA_FETCHER v{DATA_FETCHER_VERSION}] Fallback to Baostock for {bs_code} ({freq})")
     s_fmt = f"{start_date[:4]}-{start_date[4:6]}-{start_date[6:]}"
     e_fmt = f"{end_date[:4]}-{end_date[4:6]}-{end_date[6:]}"
     with BS_LOCK:
