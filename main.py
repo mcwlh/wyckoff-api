@@ -30,8 +30,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.8.7"
-CACHE_VER = "v787"
+APP_VERSION = "7.8.8"
+CACHE_VER = "v788"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -315,6 +315,7 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
 【历史胜率与涨停】{data['winrate_info']['summary']} ｜ {data['zt_zb_stats']['summary']}
 【近2日回溯验证】{recap_txt}{mem_block}
 【威科夫事件链】{data['wyckoff']['prompt_block']}
+【威科夫×台阶线共振】{syn['confluence_tag']}：{syn['confluence_note']}
 【道氏结构演变】{data['dow']['prompt_block']}
 【波浪候选与排除】{data['wave']['prompt_block']}
 【OBV联合验证】{data['obv']['prompt_block']}
@@ -325,7 +326,7 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
 
 【极简输出要求】严格控制在 150–220 字，禁止画表格、禁止复述指标长串，只输出以下 3 行：
 1. **结论与仓位**：一句话给出当前定性与仓位动作（观望/轻仓试探/持有/减仓）。
-2. **关键价位**：突破确认价 / 低吸支撑位 / 失效止损位（严禁把高于现价写成支撑）。
+2. **关键价位**：突破确认价 / 低吸支撑位 / 失效止损位（必须注明对应指标角色，严禁把高于现价写成支撑）。
 3. **一句话理由**：点明最核心的矛盾或共振依据。"""
     msgs = [
         {"role": "system", "content": "你是A股强势情绪与量化风控操盘手。页面已渲染全部模块化证据卡，你只输出150-220字极简三段式实战裁决（结论+关键价位+一句话理由），不画表格、不废话。"},
@@ -417,7 +418,7 @@ def chat_followup(req: ChatReq):
     if trimmed and trimmed[-1]["role"] == "user":
         em_part = f"，东方财富超大单资金:{req.em_ff_summary}" if req.em_ff_summary else ""
         deg_part = "，⚠️已触发龙头掉队熔断" if d["leader"]["degraded"] else ""
-        trimmed[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
+        trimmed[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，威科夫×台阶线:{d['syn']['confluence_tag']}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
     reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + trimmed, max_tokens=450)
     return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "quant_tables_html": d["quant_tables_html"]}
 
