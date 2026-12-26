@@ -41,6 +41,9 @@
   #meta-text { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
   .m-title { color: #f8fafc; font-size: 0.96rem; font-weight: 700; }
   .m-price { color: #fbbf44; font-size: 0.92rem; font-weight: 700; font-family: ui-monospace, monospace; background: rgba(251,191,36,0.12); border: 1px solid rgba(251,191,36,0.35); padding: 0 6px; border-radius: 4px; }
+  .m-pct-up { color: #f87171; background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.4); padding: 0 6px; border-radius: 4px; font-size: 0.84rem; font-weight: 700; font-family: ui-monospace, monospace; }
+  .m-pct-down { color: #34d399; background: rgba(16,185,129,0.16); border: 1px solid rgba(16,185,129,0.4); padding: 0 6px; border-radius: 4px; font-size: 0.84rem; font-weight: 700; font-family: ui-monospace, monospace; }
+  .m-pct-flat { color: #cbd5e1; background: rgba(148,163,184,0.16); border: 1px solid rgba(148,163,184,0.4); padding: 0 6px; border-radius: 4px; font-size: 0.84rem; font-weight: 700; font-family: ui-monospace, monospace; }
   .m-zt { color: #fca5a5; font-weight: 700; background: rgba(239,68,68,0.16); border: 1px solid rgba(239,68,68,0.4); padding: 0 6px; border-radius: 4px; font-size: 0.78rem; }
   .m-dim { color: #94a3b8; font-size: 0.76rem; }
   .pct-ruler { background: #172554; border: 1px solid #1d4ed8; color: #93c5fd; padding: 4px 8px; border-radius: 5px; font-size: 0.78rem; font-weight: bold; margin-top: 5px; }
@@ -923,9 +926,17 @@ async function startAnalysis() {
         if (p.type === 'meta') {
           meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
           document.getElementById('status-wrap').style.display = 'block';
+          const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
+            ? Number(p.latest_pct) : null;
+          const pctCls = pctVal > 0 ? 'm-pct-up' : (pctVal < 0 ? 'm-pct-down' : 'm-pct-flat');
+          const pctHtml = pctVal !== null
+            ? `<span class="${pctCls}">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+            : '';
+
           document.getElementById('meta-text').innerHTML =
             `<span class="m-title">${p.display_title}</span>` +
             `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
+            pctHtml +
             (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
             `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
           const degEl = document.getElementById('deg-banner');
