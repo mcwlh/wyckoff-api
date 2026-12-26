@@ -1,1 +1,939 @@
+let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
+let progTimer = null, progStart = 0;
 
+const RANK_PAGE_SIZE = 20;
+const RANK_CACHE_KEY = 'wyckoff_zt_rank_cache_v3';
+let currentRankDays = 1, currentRankPage = 1, currentRankItems = [];
+
+let rankAutoEnabled = true;
+let rankCountdownSec = 600;
+let rankCountdownTimer = null;
+let rankIsLoading = false;
+
+function formatMMSS(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = String(Math.floor(s / 60)).padStart(2, '0');
+  const r = String(s % 60).padStart(2, '0');
+  return `${m}:${r}`;
+}
+
+function getRankAutoIntervalSec() {
+  const el = document.getElementById('rank-auto-interval');
+  return el ? Number(el.value || 0) : 600;
+}
+
+function updateRankCountdownUI() {
+  const txtEl = document.getElementById('rank-countdown-txt');
+  const btnEl = document.getElementById('rank-auto-btn');
+  if (!txtEl || !btnEl) return;
+
+  const interval = getRankAutoIntervalSec();
+  if (interval === 0) {
+    txtEl.innerText = '自动刷新: 已关闭';
+    txtEl.style.color = '#94a3b8';
+    btnEl.innerText = '开启';
+    return;
+  }
+  if (!isTradingNowBj()) {
+    txtEl.innerText = '休市锁定 (不自动刷)';
+    txtEl.style.color = '#34d399';
+    btnEl.innerText = rankAutoEnabled ? '暂停' : '开启';
+    return;
+  }
+  if (!rankAutoEnabled) {
+    txtEl.innerText = `已暂停 (${formatMMSS(rankCountdownSec)})`;
+    txtEl.style.color = '#fbbf24';
+    btnEl.innerText = '开启';
+    return;
+  }
+  if (rankIsLoading) {
+    txtEl.innerText = '刷新中...';
+    txtEl.style.color = '#38bdf8';
+    btnEl.innerText = '暂停';
+    return;
+  }
+  txtEl.innerText = `下次刷新: ${formatMMSS(rankCountdownSec)}`;
+  txtEl.style.color = '#38bdf8';
+  btnEl.innerText = '暂停';
+}
+
+function resetRankCountdown() {
+  const interval = getRankAutoIntervalSec();
+  rankCountdownSec = interval > 0 ? interval : 0;
+  updateRankCountdownUI();
+}
+
+function startRankCountdownTicker() {
+  if (rankCountdownTimer) clearInterval(rankCountdownTimer);
+  resetRankCountdown();
+  rankCountdownTimer = setInterval(() => {
+    const interval = getRankAutoIntervalSec();
+    if (!rankAutoEnabled || interval === 0 || !isTradingNowBj() || rankIsLoading) {
+      updateRankCountdownUI();
+      return;
+    }
+    rankCountdownSec -= 1;
+    if (rankCountdownSec <= 0) {
+      rankCountdownSec = interval;
+      loadZTRank(currentRankDays, true);
+    }
+    updateRankCountdownUI();
+  }, 1000);
+}
+
+function toggleRankAuto() {
+  const sel = document.getElementById('rank-auto-interval');
+  if (Number(sel.value) === 0) {
+    sel.value = '600';
+    rankAutoEnabled = true;
+    resetRankCountdown();
+    return;
+  }
+  rankAutoEnabled = !rankAutoEnabled;
+  updateRankCountdownUI();
+}
+
+function changeRankAutoInterval() {
+  const interval = getRankAutoIntervalSec();
+  rankAutoEnabled = interval > 0;
+  resetRankCountdown();
+}
+
+function getBjTime() {
+  const now = new Date();
+  const utc = now.getTime() + now.getTimezoneOffset() * 60000;
+  return new Date(utc + 8 * 3600000);
+}
+
+function isTradingNowBj() {
+  const bj = getBjTime();
+  const day = bj.getDay();
+  if (day === 0 || day === 6) return false;
+  const hm = bj.getHours() * 100 + bj.getMinutes();
+  return hm >= 915 && hm <= 1510;
+}
+
+function isRankCacheValid(entry) {
+  if (!entry || !entry.items || !entry.items.length || !entry.ts) return false;
+  if (isTradingNowBj()) {
+    return (Date.now() - entry.ts) < 10 * 60 * 1000;
+  }
+  const bjNow = getBjTime();
+  const day = bjNow.getDay();
+  const hm = bjNow.getHours() * 100 + bjNow.getMinutes();
+  const cacheBj = new Date(entry.ts + (bjNow.getTimezoneOffset() * 60000) + 8 * 3600000);
+
+  if (day === 0 || day === 6) {
+    const friday = new Date(bjNow);
+    friday.setDate(bjNow.getDate() - (day === 6 ? 1 : 2));
+    friday.setHours(15, 10, 0, 0);
+    return cacheBj.getTime() >= friday.getTime();
+  }
+  if (hm > 1510) {
+    const todayClose = new Date(bjNow);
+    todayClose.setHours(15, 10, 0, 0);
+    return cacheBj.getTime() >= todayClose.getTime();
+  }
+  const prevClose = new Date(bjNow);
+  prevClose.setDate(bjNow.getDate() - (day === 1 ? 3 : 1));
+  prevClose.setHours(15, 10, 0, 0);
+  return cacheBj.getTime() >= prevClose.getTime();
+}
+
+function readRankCache(days) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RANK_CACHE_KEY) || '{}');
+    return all[days] || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+function writeRankCache(days, payload) {
+  try {
+    const all = JSON.parse(localStorage.getItem(RANK_CACHE_KEY) || '{}');
+    all[days] = payload;
+    localStorage.setItem(RANK_CACHE_KEY, JSON.stringify(all));
+  } catch (e) {}
+}
+
+function jsonpRequest(url, cbParam = 'cb', timeoutMs = 6000) {
+  return new Promise((resolve) => {
+    const cbName = 'em_jp_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+    const script = document.createElement('script');
+    const sep = url.includes('?') ? '&' : '?';
+    const timer = setTimeout(() => { cleanup(); resolve(null); }, timeoutMs);
+    function cleanup() {
+      clearTimeout(timer);
+      try { delete window[cbName]; } catch (e) { window[cbName] = undefined; }
+      if (script.parentNode) script.parentNode.removeChild(script);
+    }
+    window[cbName] = function (res) { cleanup(); resolve(res); };
+    script.src = `${url}${sep}${cbParam}=${cbName}`;
+    script.onerror = () => { cleanup(); resolve(null); };
+    document.body.appendChild(script);
+  });
+}
+
+function getRecentWeekdays(count = 16) {
+  const dates = [];
+  const d = new Date();
+  while (dates.length < count) {
+    const day = d.getDay();
+    if (day !== 0 && day !== 6) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      dates.push(`${y}${m}${dd}`);
+    }
+    d.setDate(d.getDate() - 1);
+  }
+  return dates;
+}
+
+async function fetchEastmoneyRankMap(nDays) {
+  const fidMap = { 1: 'f66', 3: 'f267', 5: 'f164', 10: 'f174' };
+  const fid = fidMap[nDays] || 'f267';
+  const resultMap = new Map();
+  for (let pn = 1; pn <= 2; pn++) {
+    const url = `https://push2.eastmoney.com/api/qt/clist/get?fid=${fid}&po=1&pz=100&pn=${pn}&np=1&fltt=2&invt=2&fs=m:0+t:6+f:!2,m:0+t:13+f:!2,m:0+t:80+f:!2,m:1+t:2+f:!2,m:1+t:23+f:!2,m:0+t:7+f:!2,m:1+t:3+f:!2&fields=f12,f14,${fid}`;
+    const res = await jsonpRequest(url, 'cb', 6000);
+    const diff = res && res.data && res.data.diff;
+    if (!diff || !diff.length) break;
+    for (const row of diff) {
+      const code = String(row.f12 || '');
+      const val = row[fid];
+      if (code && val !== undefined && val !== '-') {
+        resultMap.set(code, (parseFloat(val) || 0) / 1e8);
+      }
+    }
+  }
+  return resultMap;
+}
+
+async function fetchStockTodaySuperFlow(code, market) {
+  const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f48,f124,f137,f140,f143&secid=${secid}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await jsonpRequest(url, 'cb', 5000);
+    const d = res && res.data;
+    if (d && d.f140 !== undefined && d.f140 !== '-') {
+      const superYuan = parseFloat(d.f140) || 0;
+      const turnoverYuan = parseFloat(d.f48) || 0;
+      const superPct = turnoverYuan > 0 ? (superYuan / turnoverYuan) * 100 : 0;
+      let tradeDate = '';
+      if (d.f124) {
+        const dt = new Date(Number(d.f124) * 1000);
+        const parts = new Intl.DateTimeFormat('zh-CN', {
+          timeZone: 'Asia/Shanghai',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit'
+        }).formatToParts(dt);
+        const y = parts.find(p => p.type === 'year')?.value;
+        const m = parts.find(p => p.type === 'month')?.value;
+        const day = parts.find(p => p.type === 'day')?.value;
+        if (y && m && day) tradeDate = `${y}-${m}-${day}`;
+      }
+      return {
+        tradeDate,
+        superYi: superYuan / 1e8,
+        superPct,
+        mainYi: (parseFloat(d.f137) || 0) / 1e8,
+        bigYi: (parseFloat(d.f143) || 0) / 1e8
+      };
+    }
+    if (attempt === 0) await new Promise(r => setTimeout(r, 300));
+  }
+  return null;
+}
+
+async function fetchStockSuperFlowSum(code, market, nDays) {
+  if (nDays === 1) {
+    const rt = await fetchStockTodaySuperFlow(code, market);
+    if (rt) return rt.superYi;
+  }
+  const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
+  const url = `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=${Math.max(12, nDays + 2)}&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f56,f61&secid=${secid}`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await jsonpRequest(url, 'cb', 6000);
+    const klines = res && res.data && res.data.klines;
+    if (klines && klines.length) {
+      return klines.slice(-nDays).reduce((acc, line) => {
+        const parts = line.split(',');
+        return acc + (parseFloat(parts[1]) || 0) / 1e8;
+      }, 0);
+    }
+    if (attempt === 0) await new Promise(r => setTimeout(r, 350));
+  }
+  return null;
+}
+
+async function loadZTRank(days, forceRefresh = false) {
+  currentRankDays = days;
+  currentRankPage = 1;
+  document.querySelectorAll('.side-tab').forEach(el => {
+    el.classList.toggle('active', Number(el.dataset.days) === days);
+  });
+
+  const cached = readRankCache(days);
+  if (!forceRefresh && isRankCacheValid(cached)) {
+    currentRankItems = cached.items;
+    const tag = isTradingNowBj() ? '盘中缓存' : '休市缓存';
+    document.getElementById('rank-status').innerText = `共${currentRankItems.length}只 (${tag})`;
+    renderRankPage();
+    resetRankCountdown();
+    return;
+  }
+
+  rankIsLoading = true;
+  updateRankCountdownUI();
+
+  const listEl = document.getElementById('rank-list');
+  const statusEl = document.getElementById('rank-status');
+  const labelDays = days === 1 ? '当日' : `近${days}日`;
+  statusEl.innerText = `拉取${labelDays}涨停池与东财榜...`;
+  listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:18px 0;">正在通过本地网络聚合数据...</div>`;
+
+  try {
+    const emRankPromise = fetchEastmoneyRankMap(days);
+
+    const candidates = getRecentWeekdays(days + 8);
+    const stockMap = new Map();
+    let daysLoaded = 0;
+
+    for (const dt of candidates) {
+      if (daysLoaded >= days) break;
+      const url = `https://push2ex.eastmoney.com/getTopicZTPool?ut=7eea3edcaed734bea9cbfc24409ed989&dpt=wz.ztzt&Pageindex=0&pagesize=200&sort=fbt%3Aasc&date=${dt}`;
+      const res = await jsonpRequest(url, 'cb', 5000);
+      const pool = res && res.data && res.data.pool;
+      if (!pool || !pool.length) continue;
+      daysLoaded++;
+      for (const item of pool) {
+        const code = String(item.c || '');
+        if (!code || code.startsWith('8') || code.startsWith('4') || code.startsWith('9')) continue;
+        const lbc = Number(item.lbc || 1);
+        if (!stockMap.has(code)) {
+          stockMap.set(code, {
+            code,
+            name: item.n || code,
+            market: Number(item.m || 0),
+            maxLbc: lbc,
+            ztCount: 1,
+            lastDate: dt,
+            superYi: null
+          });
+        } else {
+          const cur = stockMap.get(code);
+          cur.maxLbc = Math.max(cur.maxLbc, lbc);
+          cur.ztCount += 1;
+        }
+      }
+    }
+
+    const emRankMap = await emRankPromise;
+    const allStocks = Array.from(stockMap.values());
+    if (!allStocks.length) {
+      statusEl.innerText = '未获取到涨停数据';
+      listEl.innerHTML = `<div style="font-size:0.74rem;color:#fca5a5;text-align:center;padding:16px 0;">暂未获取到东财涨停池（可点右上角刷新重试）</div>`;
+      currentRankItems = [];
+      renderRankPage();
+      return;
+    }
+
+    allStocks.sort((a, b) => (b.maxLbc - a.maxLbc) || (b.ztCount - a.ztCount));
+    const targetStocks = allStocks.slice(0, 40);
+
+    let okCount = 0;
+    const needFallback = [];
+    for (const st of targetStocks) {
+      if (emRankMap.has(st.code)) {
+        st.superYi = emRankMap.get(st.code);
+        okCount++;
+      } else {
+        needFallback.push(st);
+      }
+    }
+
+    const batchSize = 3;
+    for (let i = 0; i < needFallback.length; i += batchSize) {
+      const batch = needFallback.slice(i, i + batchSize);
+      statusEl.innerText = `补全资金 ${Math.min(i + batchSize, needFallback.length)}/${needFallback.length}...`;
+      await Promise.all(batch.map(async (st) => {
+        st.superYi = await fetchStockSuperFlowSum(st.code, st.market, days);
+        if (st.superYi !== null) okCount++;
+      }));
+      if (i + batchSize < needFallback.length) {
+        await new Promise(r => setTimeout(r, 250));
+      }
+    }
+
+    targetStocks.sort((a, b) => {
+      const av = a.superYi === null ? -1e9 : a.superYi;
+      const bv = b.superYi === null ? -1e9 : b.superYi;
+      return bv - av;
+    });
+
+    currentRankItems = targetStocks;
+    if (okCount > 0) {
+      writeRankCache(days, { ts: Date.now(), items: targetStocks, daysLoaded, okCount });
+    }
+    statusEl.innerText = `共${targetStocks.length}只 · 成功${okCount}`;
+    renderRankPage();
+  } finally {
+    rankIsLoading = false;
+    resetRankCountdown();
+  }
+}
+
+function renderRankPage() {
+  const listEl = document.getElementById('rank-list');
+  const total = currentRankItems.length;
+  const totalPages = Math.max(1, Math.ceil(total / RANK_PAGE_SIZE));
+  if (currentRankPage > totalPages) currentRankPage = totalPages;
+  if (currentRankPage < 1) currentRankPage = 1;
+
+  const start = (currentRankPage - 1) * RANK_PAGE_SIZE;
+  const slice = currentRankItems.slice(start, start + RANK_PAGE_SIZE);
+
+  if (!slice.length) {
+    listEl.innerHTML = `<div style="font-size:0.74rem;color:#94a3b8;text-align:center;padding:16px 0;">暂无数据</div>`;
+  } else {
+    listEl.innerHTML = slice.map((item, idx) => {
+      const rankNum = start + idx + 1;
+      const badge = item.maxLbc >= 2
+        ? `<span class="lb-badge">${item.maxLbc}连板</span>`
+        : `<span class="sb-badge">首板</span>`;
+      const isOk = item.superYi !== null && item.superYi !== undefined;
+      const valStr = isOk ? ((item.superYi >= 0 ? '+' : '') + item.superYi.toFixed(2) + '亿') : '暂无';
+      const valCol = !isOk ? '#64748b' : (item.superYi > 0 ? '#f87171' : (item.superYi < 0 ? '#34d399' : '#cbd5e1'));
+      return `
+        <div class="rank-item" onclick="quickRun('${item.code}', document.getElementById('timeframe').value, '', document.getElementById('mode').value)">
+          <div class="rank-left">
+            <div class="rank-name">${rankNum}. ${item.name} <span style="font-size:0.66rem;color:#64748b;font-weight:normal;">${item.code}</span></div>
+            <div class="rank-sub">${badge} <span>${item.ztCount}次涨停</span></div>
+          </div>
+          <div class="rank-right">
+            <div class="rank-val" style="color:${valCol};">${valStr}</div>
+          </div>
+        </div>
+      `;
+    }).join('');
+  }
+
+  document.getElementById('rank-page-info').innerText = total ? `${currentRankPage} / ${totalPages}` : '0 / 0';
+  document.getElementById('rank-prev').disabled = (currentRankPage <= 1 || !total);
+  document.getElementById('rank-next').disabled = (currentRankPage >= totalPages || !total);
+}
+
+function changeRankPage(delta) {
+  currentRankPage += delta;
+  renderRankPage();
+}
+
+window.addEventListener('scroll', () => {
+  const bt = document.getElementById('back-top-btn');
+  if (bt) bt.classList.toggle('show', window.scrollY > 200);
+}, {passive: true});
+
+function startProgress(label, initPct = 15) {
+  stopProgress();
+  progStart = performance.now();
+  const wrap = document.getElementById('progress-wrap');
+  const fill = document.getElementById('progress-fill');
+  const lbl = document.getElementById('progress-label');
+  const tmr = document.getElementById('progress-timer');
+  wrap.style.display = 'block';
+  fill.style.width = initPct + '%';
+  lbl.innerText = label;
+  tmr.innerText = '0.0s';
+  progTimer = setInterval(() => {
+    tmr.innerText = ((performance.now() - progStart) / 1000).toFixed(1) + 's';
+  }, 100);
+}
+
+function updateProgress(pct, label) {
+  document.getElementById('progress-fill').style.width = pct + '%';
+  if (label) document.getElementById('progress-label').innerText = label;
+}
+
+function stopProgress(hide = true) {
+  if (progTimer) { clearInterval(progTimer); progTimer = null; }
+  if (hide) document.getElementById('progress-wrap').style.display = 'none';
+}
+
+const HIST_KEY = 'wyckoff_hist_v1';
+function loadHist() {
+  try { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); } catch { return []; }
+}
+function saveHist(symbol, displayTitle, timeframe, anchor, mode) {
+  let list = loadHist().filter(x => !(x.symbol === symbol && x.timeframe === timeframe));
+  list.unshift({ symbol, title: displayTitle || symbol, timeframe, anchor: anchor || '', mode: mode || 'emotion' });
+  if (list.length > 50) list = list.slice(0, 50);
+  localStorage.setItem(HIST_KEY, JSON.stringify(list));
+  renderHist();
+}
+function clearHist() {
+  localStorage.removeItem(HIST_KEY);
+  renderHist();
+}
+function renderHist() {
+  const bar = document.getElementById('hist-bar');
+  const box = document.getElementById('hist-list');
+  const list = loadHist();
+  if (!list.length) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  box.innerHTML = list.map(item =>
+    `<button class="btn-sec" style="min-height:24px;padding:1px 7px;font-size:0.72rem;" onclick="quickRun('${item.symbol}','${item.timeframe}','${item.anchor}','${item.mode || 'emotion'}')">${item.title}</button>`
+  ).join('');
+}
+function quickRun(sym, tf, anc, mode) {
+  document.getElementById('symbol').value = sym;
+  document.getElementById('timeframe').value = tf;
+  document.getElementById('anchor').value = anc || '';
+  document.getElementById('mode').value = mode || 'emotion';
+  startAnalysis();
+}
+
+const MEM_KEY = 'wyckoff_mem_v1';
+function loadAllMem() {
+  try { return JSON.parse(localStorage.getItem(MEM_KEY) || '{}'); } catch { return {}; }
+}
+function getStockMemorySummary(sym) {
+  const all = loadAllMem();
+  const list = (all[sym] || []).filter(x => Date.now() - (x.ts || 0) < 14 * 86400 * 1000);
+  if (!list.length) return '';
+  return list.map(x => `[${x.date} 收${x.close}元, 净分${x.net_score >= 0 ? '+' : ''}${x.net_score}, ${x.tier || ''}${x.degraded ? '(曾熔断)' : ''}, ${x.bias}, 失效位${x.inval}元]`).join(' → ');
+}
+function saveStockMemory(sym, date, close, netScore, bias, inval, tier, degraded) {
+  const all = loadAllMem();
+  let list = (all[sym] || []).filter(x => x.date !== date && (Date.now() - (x.ts || 0) < 14 * 86400 * 1000));
+  list.push({ ts: Date.now(), date, close: Number(close).toFixed(2), net_score: netScore, bias, inval: Number(inval).toFixed(2), tier: tier || '', degraded: Boolean(degraded) });
+  if (list.length > 3) list = list.slice(-3);
+  all[sym] = list;
+  localStorage.setItem(MEM_KEY, JSON.stringify(all));
+  renderMemoryBar(sym);
+}
+function clearStockMemory(sym) {
+  if (!sym) return;
+  const all = loadAllMem();
+  delete all[sym];
+  localStorage.setItem(MEM_KEY, JSON.stringify(all));
+  document.getElementById('mem-bar').style.display = 'none';
+}
+function renderMemoryBar(sym) {
+  const sum = getStockMemorySummary(sym);
+  const bar = document.getElementById('mem-bar');
+  const txt = document.getElementById('mem-text');
+  if (!sum) { bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  txt.innerHTML = `🧠 <b>已载入该股本地记忆：</b>${sum}`;
+}
+
+const SNAP_KEY = 'wyckoff_snap_v1';
+const SNAP_MAX = 20;
+
+function loadSnapshots() {
+  try { return JSON.parse(localStorage.getItem(SNAP_KEY) || '[]'); } catch { return []; }
+}
+
+function saveSnapshot(meta, analysisText) {
+  if (!meta || !meta.symbol) return;
+  const id = `${meta.symbol}_${meta.freq}_${meta.mode}_${meta.latest_date}`;
+  let list = loadSnapshots().filter(x => x.id !== id);
+  const pctNum = (meta.latest_pct !== null && meta.latest_pct !== undefined && !Number.isNaN(Number(meta.latest_pct)))
+    ? Number(meta.latest_pct) : null;
+  list.unshift({
+    id,
+    saved_at: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+    meta: {
+      symbol: meta.symbol,
+      display_title: meta.display_title,
+      freq: meta.freq,
+      mode: meta.mode,
+      mode_label: meta.mode_label,
+      tier: meta.tier,
+      degraded: meta.degraded,
+      degraded_banner: meta.degraded_banner,
+      data_source: meta.data_source,
+      latest_date: meta.latest_date,
+      latest_close: meta.latest_close,
+      latest_pct: pctNum,
+      net_score: meta.net_score,
+      inval_price: meta.inval_price,
+      bias_short: meta.bias_short,
+      zt_zb_summary: meta.zt_zb_summary,
+      pct_banner: meta.pct_banner,
+      core_banner: meta.core_banner,
+      quant_tables_html: meta.quant_tables_html,
+      init_prompt: meta.init_prompt,
+      data_elapsed_sec: meta.data_elapsed_sec
+    },
+    analysis: analysisText || ''
+  });
+  if (list.length > SNAP_MAX) list = list.slice(0, SNAP_MAX);
+  try {
+    localStorage.setItem(SNAP_KEY, JSON.stringify(list));
+  } catch (e) {
+    // Handle localStorage quota limit by trimming older entries
+    while (list.length > 3) {
+      list.pop();
+      try { localStorage.setItem(SNAP_KEY, JSON.stringify(list)); break; } catch (_) {}
+    }
+  }
+  renderSnapshotSelect();
+}
+
+function renderSnapshotSelect() {
+  const bar = document.getElementById('snap-bar');
+  const sel = document.getElementById('snap-select');
+  if (!bar || !sel) return;
+  const list = loadSnapshots();
+  if (!list.length) {
+    bar.style.display = 'none';
+    return;
+  }
+  bar.style.display = 'flex';
+  const curVal = sel.value;
+  sel.innerHTML = `<option value="">-- 选择直接回看（共 ${list.length} 条，不重新请求后端） --</option>` +
+    list.map((item, idx) => {
+      const m = item.meta;
+      const pctStr = m.latest_pct !== null && m.latest_pct !== undefined
+        ? ` ${(m.latest_pct > 0 ? '+' : '')}${Number(m.latest_pct).toFixed(2)}%` : '';
+      const scoreStr = m.net_score !== undefined ? ` 净分${m.net_score >= 0 ? '+' : ''}${m.net_score}` : '';
+      return `<option value="${idx}">${m.display_title} | ${m.latest_date} | ${Number(m.latest_close).toFixed(2)}元${pctStr}${scoreStr} (${item.saved_at})</option>`;
+    }).join('');
+  if (curVal && Number(curVal) < list.length) sel.value = curVal;
+}
+
+function clearSnapshots() {
+  localStorage.removeItem(SNAP_KEY);
+  renderSnapshotSelect();
+}
+
+function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
+  document.getElementById('status-wrap').style.display = 'block';
+  const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
+    ? Number(p.latest_pct) : null;
+  const pctCls = pctVal > 0 ? 'm-pct-up' : (pctVal < 0 ? 'm-pct-down' : 'm-pct-flat');
+  const pctHtml = pctVal !== null
+    ? `<span class="${pctCls}">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+    : '';
+  const snapBadge = isSnapshot ? `<span style="background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#7dd3fc;padding:0 6px;border-radius:4px;font-size:0.74rem;font-weight:700;">快照 ${savedAt}</span>` : '';
+
+  document.getElementById('meta-text').innerHTML =
+    `<span class="m-title">${p.display_title}</span>` +
+    `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
+    pctHtml +
+    (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
+    snapBadge +
+    `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</span>`;
+
+  const degEl = document.getElementById('deg-banner');
+  if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
+  else { degEl.style.display = 'none'; }
+  document.getElementById('pct-ruler').innerText = p.pct_banner || '';
+  document.getElementById('core-ruler').innerText = p.core_banner || '';
+  document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
+  const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
+  renderMemoryBar(p.symbol);
+}
+
+function loadSnapshotFromSelect() {
+  const sel = document.getElementById('snap-select');
+  const idx = sel.value;
+  if (idx === '') return;
+  const list = loadSnapshots();
+  const snap = list[Number(idx)];
+  if (!snap) return;
+  stopProgress(true);
+  const p = snap.meta;
+  currentSymbol = p.symbol;
+  currentFreq = p.freq || 'd';
+  currentMode = p.mode || 'emotion';
+  currentEmFFSummary = '';
+  renderMetaHeader(p, true, snap.saved_at);
+  document.getElementById('symbol').value = p.symbol.split('.')[0];
+  if (p.mode) document.getElementById('mode').value = p.mode;
+  const chatEl = document.getElementById('chat-stream');
+  chatEl.innerHTML = `<div class="llm-panel"><div class="llm-title"><span>🎯 实战精炼点评（历史快照）</span><span style="font-size:0.74rem;color:#7dd3fc;">本地回看 · ${snap.saved_at}</span></div><div class="msg-body">${md2html(snap.analysis)}</div></div>`;
+  chatHistory = [{role:'user', content: p.init_prompt || ''}, {role:'assistant', content: snap.analysis || ''}];
+  setChat(true);
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
+
+function toggleSidePanel() {
+  const layout = document.querySelector('.app-layout');
+  const btn = document.getElementById('toggle-side-btn');
+  if (!layout || !btn) return;
+  const collapsed = layout.classList.toggle('side-collapsed');
+  btn.innerText = collapsed ? '显示涨停榜' : '隐藏涨停榜';
+}
+
+function md2html(md) {
+  if (!md) return '';
+  return md.trim()
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+    .replace(/^\s*[-*]\s+(.*)$/gm, '• $1')
+    .replace(/\n/g, '<br>');
+}
+
+function setChat(on) {
+  document.getElementById('followup-input').disabled = !on;
+  document.getElementById('send-btn').disabled = !on;
+}
+
+function clearView() {
+  chatHistory = []; currentSymbol = ""; currentEmFFSummary = "";
+  document.getElementById('evidence-area').innerHTML = ''; const ef = document.getElementById('ev-fold'); if (ef) { ef.style.display = 'none'; ef.open = false; }
+  document.getElementById('chat-stream').innerHTML = '';
+  document.getElementById('status-wrap').style.display = 'none';
+  document.getElementById('deg-banner').style.display = 'none';
+  document.getElementById('mem-bar').style.display = 'none';
+  setChat(false);
+  stopProgress(true);
+}
+
+window.onload = () => {
+  const c = localStorage.getItem('wyckoff_code');
+  if (c) document.getElementById('code').value = c;
+  renderHist();
+  renderSnapshotSelect();
+  loadZTRank(1);
+  startRankCountdownTicker();
+};
+
+function fetchEastmoneyFundFlowJSONP(tsCode) {
+  return new Promise(async (resolve) => {
+    const parts = tsCode.split('.');
+    if (parts.length !== 2) return resolve({ ok: false, error: '代码格式异常' });
+    const [code, suffix] = parts;
+    const market = suffix === 'SH' ? 1 : 0;
+    const secid = (market === 1 ? '1.' : '0.') + code;
+
+    const rtPromise = fetchStockTodaySuperFlow(code, market);
+    const histPromise = jsonpRequest(
+      `https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get?lmt=25&klt=101&fields1=f1,f2,f3,f7&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61&secid=${secid}`,
+      'cb',
+      5000
+    );
+
+    const [rt, res] = await Promise.all([rtPromise, histPromise]);
+    const klines = res && res.data && res.data.klines;
+
+    if (!rt && (!klines || !klines.length)) {
+      return resolve({ ok: false, error: '东方财富返回空数据' });
+    }
+
+    let date = new Date().toISOString().slice(0, 10);
+    let d1 = 0, d5 = 0, d10 = 0, d20 = 0, mainD1 = 0, bigD1 = 0, pct = 0;
+
+    if (klines && klines.length) {
+      const rows = klines.slice(-20).map(line => {
+        const p = line.split(',');
+        return {
+          date: p[0],
+          mainYi: (parseFloat(p[1]) || 0) / 1e8,
+          bigYi: (parseFloat(p[4]) || 0) / 1e8,
+          superYi: (parseFloat(p[5]) || 0) / 1e8,
+          superPct: parseFloat(p[10]) || 0
+        };
+      });
+      const latest = rows[rows.length - 1];
+      date = latest.date;
+      d1 = latest.superYi;
+      mainD1 = latest.mainYi;
+      bigD1 = latest.bigYi;
+      pct = latest.superPct;
+      const sumSuper = (n) => rows.slice(-n).reduce((a, b) => a + b.superYi, 0);
+      d5 = sumSuper(5);
+      d10 = sumSuper(10);
+      d20 = sumSuper(20);
+    }
+
+    if (rt) {
+      if (rt.tradeDate) date = rt.tradeDate;
+      d1 = rt.superYi;
+      pct = rt.superPct;
+      mainD1 = rt.mainYi;
+      bigD1 = rt.bigYi;
+    }
+
+    resolve({ ok: true, date, d1, d5, d10, d20, mainD1, bigD1, pct });
+  });
+}
+
+async function loadEastmoneyFFCard(tsCode, freq) {
+  const card = document.getElementById('em-ff-card');
+  if (!card) return;
+  if (freq !== 'd') {
+    currentEmFFSummary = '';
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（仅日线支持）</div><div style="font-size:0.78rem;color:#94a3b8;">当前为分钟周期，请切换日线查看超大单净流入。</div>`;
+    return;
+  }
+  const ff = await fetchEastmoneyFundFlowJSONP(tsCode);
+  if (currentSymbol !== tsCode) return;
+  if (!ff.ok) {
+    currentEmFFSummary = '';
+    card.style.borderColor = '#64748b';
+    card.innerHTML = `<div class="py-quant-title" style="color:#94a3b8;">💰 超大单资金流向（前端直连未获取到）</div><div style="font-size:0.78rem;color:#fca5a5;">原因：${ff.error}（可刷新或检查当前网络）</div>`;
+    return;
+  }
+  const fmt = (v) => {
+    const sign = v > 0 ? '+' : (v < 0 ? '-' : '');
+    const absYi = Math.abs(v);
+    if (absYi >= 1) return `${sign}${absYi.toFixed(2)}亿`;
+    return `${sign}${(absYi * 1e4).toFixed(2)}万`;
+  };
+  const col = (v) => v > 0 ? '#f87171' : (v < 0 ? '#34d399' : '#cbd5e1');
+  currentEmFFSummary = `超大单当日${fmt(ff.d1)}(占比${ff.pct.toFixed(2)}%), 5日${fmt(ff.d5)}, 10日${fmt(ff.d10)}, 20日${fmt(ff.d20)}`;
+  card.style.borderColor = '#0ea5e9';
+  card.innerHTML = `
+    <div class="py-quant-title" style="color:#38bdf8;">💰 超大单净流入（浏览器直连东方财富 · 截止 ${ff.date} · 主力 ${fmt(ff.mainD1)} / 大单 ${fmt(ff.bigD1)}）</div>
+    <div class="ff-grid">
+      <div class="ff-box"><div class="ff-lbl">当日超大单 (${ff.pct >= 0 ? '+' : ''}${ff.pct.toFixed(2)}%)</div><b style="color:${col(ff.d1)};">${fmt(ff.d1)}</b></div>
+      <div class="ff-box"><div class="ff-lbl">近 5 日累计</div><b style="color:${col(ff.d5)};">${fmt(ff.d5)}</b></div>
+      <div class="ff-box"><div class="ff-lbl">近 10 日累计</div><b style="color:${col(ff.d10)};">${fmt(ff.d10)}</b></div>
+      <div class="ff-box"><div class="ff-lbl">近 20 日累计</div><b style="color:${col(ff.d20)};">${fmt(ff.d20)}</b></div>
+    </div>
+  `;
+}
+
+function normKeyLocal(sym) {
+  const code = sym.trim().toUpperCase().split('.')[0];
+  if (code.startsWith('60') || code.startsWith('68')) return code + '.SH';
+  if (code.startsWith('00') || code.startsWith('30')) return code + '.SZ';
+  if (code.startsWith('8') || code.startsWith('4') || code.startsWith('92')) return code + '.BJ';
+  return code;
+}
+
+async function startAnalysis() {
+  const symbol = document.getElementById('symbol').value.trim();
+  const [freq, daysStr] = document.getElementById('timeframe').value.split(':');
+  const days = parseInt(daysStr);
+  const mode = document.getElementById('mode').value;
+  const anchor = document.getElementById('anchor').value.trim();
+  const question = document.getElementById('question').value.trim();
+  const code = document.getElementById('code').value.trim();
+  if (!symbol) return alert('请输入股票代码');
+  if (code) localStorage.setItem('wyckoff_code', code);
+
+  const memory_summary = getStockMemorySummary(normKeyLocal(symbol));
+  const btn = document.getElementById('btn');
+  btn.disabled = true; btn.innerText = '计算中...';
+  setChat(false);
+  currentEmFFSummary = '';
+  document.getElementById('deg-banner').style.display = 'none';
+  document.getElementById('evidence-area').innerHTML = ''; const ef = document.getElementById('ev-fold'); if (ef) { ef.style.display = 'none'; ef.open = false; }
+  document.getElementById('chat-stream').innerHTML = '';
+  startProgress('1/3 正在拉取前复权行情、检验龙头基因与回溯...', 25);
+
+  try {
+    const resp = await fetch('/api/analyze_stream', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({symbol, days, freq, mode, anchor, question, code, memory_summary})
+    });
+    if (!resp.ok) throw new Error((await resp.json()).detail || '请求失败');
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    let buf = '', meta = null, txt = '', llmEl = null;
+
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, {stream: true});
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const blk of parts) {
+        if (!blk.trim().startsWith('data:')) continue;
+        const p = JSON.parse(blk.trim().slice(5));
+        if (p.type === 'meta') {
+          meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
+          document.getElementById('status-wrap').style.display = 'block';
+          const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
+            ? Number(p.latest_pct) : null;
+          const pctCls = pctVal > 0 ? 'm-pct-up' : (pctVal < 0 ? 'm-pct-down' : 'm-pct-flat');
+          const pctHtml = pctVal !== null
+            ? `<span class="${pctCls}">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+            : '';
+
+          document.getElementById('meta-text').innerHTML =
+            `<span class="m-title">${p.display_title}</span>` +
+            `<span class="m-price">${Number(p.latest_close).toFixed(2)}元</span>` +
+            pctHtml +
+            (p.zt_zb_summary ? `<span class="m-zt">${p.zt_zb_summary}</span>` : '') +
+            `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
+          const degEl = document.getElementById('deg-banner');
+          if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
+          else { degEl.style.display = 'none'; }
+          document.getElementById('pct-ruler').innerText = p.pct_banner;
+          document.getElementById('core-ruler').innerText = p.core_banner;
+          document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
+          const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
+          saveHist(p.symbol, p.display_title, freq + ':' + days, anchor, mode);
+          renderMemoryBar(p.symbol);
+          updateProgress(60, '2/3 指标与回溯已就绪，正在流式推演 & 直连东财资金...');
+          loadEastmoneyFFCard(p.symbol, p.freq);
+          const panel = document.createElement('div');
+          panel.className = 'llm-panel';
+          panel.innerHTML = `<div class="llm-title"><span>🎯 实战精炼点评与冲突裁决</span><span id="llm-badge" style="font-size:0.74rem;color:#94a3b8;">推演中...</span></div><div class="msg-body" id="llm-target"></div>`;
+          document.getElementById('chat-stream').appendChild(panel);
+          llmEl = document.getElementById('llm-target');
+        } else if (p.type === 'delta') {
+          txt += p.content;
+          if (llmEl) llmEl.innerHTML = md2html(txt);
+        } else if (p.type === 'done') {
+          const b = document.getElementById('llm-badge');
+          const tInfo = p.ttft_sec != null ? ` · 首字 ${p.ttft_sec}s` : '';
+          if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级 (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s${tInfo}`;
+          if (meta) saveStockMemory(meta.symbol, meta.latest_date, meta.latest_close, meta.net_score, meta.bias_short, meta.inval_price, meta.tier, meta.degraded);
+          if (meta) saveSnapshot(meta, p.analysis || txt);
+          updateProgress(100, `✅ 完成，总耗时 ${p.elapsed_sec}s`);
+          setTimeout(() => stopProgress(true), 800);
+          chatHistory = [{role:'user', content:meta.init_prompt}, {role:'assistant', content:p.analysis || txt}];
+          setChat(true);
+        } else if (p.type === 'error') {
+          throw new Error(p.detail);
+        }
+      }
+    }
+  } catch (e) {
+    stopProgress(true);
+    document.getElementById('chat-stream').innerHTML = `<div class="llm-panel" style="border-color:#ef4444;color:#fca5a5;">出错：${e.message}</div>`;
+  } finally {
+    btn.disabled = false; btn.innerText = '开始研判';
+  }
+}
+
+async function sendFollowup() {
+  const inp = document.getElementById('followup-input');
+  const text = inp.value.trim();
+  if (!text || !currentSymbol) return;
+  inp.value = ''; setChat(false);
+  const s = document.getElementById('chat-stream');
+  s.innerHTML += `<div class="msg-user">🧑‍💻 ${md2html(text)}</div>`;
+  chatHistory.push({role:'user', content:text});
+  try {
+    const resp = await fetch('/api/chat', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({
+        symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
+        anchor: currentAnchor, code: document.getElementById('code').value.trim(),
+        em_ff_summary: currentEmFFSummary,
+        messages: chatHistory
+      })
+    });
+    const d = await resp.json();
+    if (!resp.ok) throw new Error(d.detail || '追问失败');
+    chatHistory.push({role:'assistant', content:d.reply});
+    s.innerHTML += `<div class="llm-panel"><div class="llm-title"><span>🤖 追问回复 (${d.elapsed_sec}s)</span></div><div class="msg-body">${md2html(d.reply)}</div></div>`;
+    window.scrollTo({top: document.body.scrollHeight, behavior: 'smooth'});
+  } catch (e) {
+    chatHistory.pop();
+    s.innerHTML += `<div class="llm-panel" style="color:#fca5a5;">追问失败：${e.message}</div>`;
+  } finally {
+    setChat(true);
+  }
+}
