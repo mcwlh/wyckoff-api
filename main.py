@@ -9,6 +9,7 @@ import numpy as np
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from data_fetcher import (
@@ -29,7 +30,7 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-app = FastAPI(title="A股研判终端", version="7.8.2")
+app = FastAPI(title="A股研判终端", version="7.8.3")
 
 app.add_middleware(
     CORSMiddleware,
@@ -37,6 +38,10 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+STATIC_DIR = Path(__file__).parent / "static"
+if STATIC_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 ACCESS_CODE = os.getenv("ACCESS_CODE", "")
 INDEX_HTML = (Path(__file__).parent / "templates" / "index.html").read_text(encoding="utf-8")
@@ -46,7 +51,7 @@ INDEX_HTML = (Path(__file__).parent / "templates" / "index.html").read_text(enco
 def health_check():
     return {
         "status": "ok",
-        "version": "7.8.2",
+        "version": "7.8.3",
         "model": LLM_MODEL,
         "fallback_model": LLM_FALLBACK_MODEL,
         "trading_time": is_cn_trading_time()
@@ -54,7 +59,7 @@ def health_check():
 
 
 def _get_or_build_base_df(ts_code: str, bs_code: str, sina_code: str, freq: str) -> tuple:
-    base_key = (ts_code, freq, "v782")
+    base_key = (ts_code, freq, "v783")
     now_ts = time.time()
     ttl = get_dynamic_cache_ttl()
     end_dt = get_beijing_now()
@@ -141,7 +146,7 @@ def get_wyckoff_data(symbol: str, days: int = 120, freq: str = "d", anchor: str 
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v782")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, "v783")
     now_ts = time.time()
     if cache_key in MARKET_CACHE:
         m_ts, m_res = MARKET_CACHE[cache_key]
