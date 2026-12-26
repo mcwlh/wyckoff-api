@@ -201,6 +201,7 @@ def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, 
         else:
             match_tag = "偏离台阶"
 
+        badge = f"卡位 {lv_label} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
         pairs.append({
             "date": ev_date,
             "type": ev_type,
@@ -209,6 +210,7 @@ def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, 
             "lv_price": lv_price,
             "diff_pct": diff_pct,
             "match_tag": match_tag,
+            "badge": badge,
             "summary": f"{ev_date} {ev_type}({ev_price:.2f}) ↔ {lv_label} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
         })
 
@@ -547,6 +549,14 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
 
     # 威科夫事件链 × 波谷台阶线逐事件共振
     confluence = analyze_wyckoff_pct_confluence(wyckoff, pct_info, cur_c)
+
+    # 【关键联动】直接把台阶线卡位标签挂进威科夫事件卡片每一行末尾（无需改 llm_service.py 也能立刻显示）
+    ev_list = wyckoff.get("events", [])
+    pairs = confluence.get("pairs", [])
+    if ev_list and len(ev_list) == len(pairs):
+        for ev, p in zip(ev_list, pairs):
+            if "卡位 " not in ev.get("confirm", ""):
+                ev["confirm"] = f"{ev['confirm']} ｜ {p['badge']}"
 
     raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"] + confluence["score"]
     pos_score = (8 if core_obs["above_niuxiong"] else -8) + (6 if core_obs["juece_info"]["is_above"] else -6)
