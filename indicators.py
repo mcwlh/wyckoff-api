@@ -148,6 +148,58 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
     }
 
 
+def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, Any], cur_close: float) -> Dict[str, Any]:
+    """将威科夫事件链与波谷台阶线结合，输出空间+行为共振结论"""
+    events = wyckoff.get("events", [])
+    ns_p = float(pct_info["nearest_support"]["price"])
+    nr_p = float(pct_info["nearest_resistance"]["price"])
+    tr_low = float(wyckoff.get("tr_low", 0.0))
+    tr_high = float(wyckoff.get("tr_high", 0.0))
+
+    if not events or cur_close <= 0:
+        return {
+            "score": 0,
+            "tag": "中性/无事件共振",
+            "anchor_note": f"台阶支撑 {ns_p:.2f} / 压力 {nr_p:.2f}（近期无极端威科夫事件）"
+        }
+
+    latest_ev = events[-1]
+    ev_type = latest_ev.get("type", "")
+    near_sup = abs(cur_close - ns_p) / max(0.01, ns_p) <= 0.035 or (tr_low > 0 and abs(tr_low - ns_p) / max(0.01, ns_p) <= 0.035)
+    near_res = abs(cur_close - nr_p) / max(0.01, nr_p) <= 0.035 or (tr_high > 0 and abs(tr_high - nr_p) / max(0.01, nr_p) <= 0.035)
+
+    if ("Spring" in ev_type or "ST/LPS" in ev_type) and near_sup:
+        return {
+            "score": 10,
+            "tag": "🟢 台阶支撑+威科夫吸筹共振",
+            "anchor_note": f"{ev_type} 发生在台阶支撑 {ns_p:.2f}元附近，洗盘确认度高"
+        }
+    elif "SOS" in ev_type and (cur_close >= nr_p * 0.985 or near_res):
+        return {
+            "score": 12,
+            "tag": "🔥 台阶突破+威科夫SOS共振",
+            "anchor_note": f"{ev_type} 放量穿透台阶 {nr_p:.2f}元附近，右侧进攻有效"
+        }
+    elif "UT" in ev_type and near_res:
+        return {
+            "score": -12,
+            "tag": "🔴 台阶压力+威科夫UT共振",
+            "anchor_note": f"{ev_type} 在台阶压力 {nr_p:.2f}元受阻回落，谨防假突破诱多"
+        }
+    elif "SOW" in ev_type and cur_close < ns_p:
+        return {
+            "score": -12,
+            "tag": "❌ 台阶破位+威科夫SOW共振",
+            "anchor_note": f"{ev_type} 有效击穿台阶 {ns_p:.2f}元，支撑转压力"
+        }
+    else:
+        return {
+            "score": 0,
+            "tag": "⚪ 台阶与事件位置分离",
+            "anchor_note": f"最新事件为 {ev_type}，但未贴近关键台阶({ns_p:.2f}/{nr_p:.2f}元)，按常规换手看"
+        }
+
+
 def analyze_dow_structure(df: pd.DataFrame, freq: str = "d") -> Dict[str, Any]:
     zz_pct = 9.0 if freq == "d" else 3.0
     sub = df.tail(360 if freq == "d" else 160).reset_index(drop=True)
@@ -457,8 +509,12 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
     leader = leader or {"degraded": False, "rr_relaxed": False, "tier": "常规/非龙头", "degrade_reasons": []}
     is_emotion = (mode == "emotion")
     degraded = bool(leader.get("degraded"))
+    cur_c = core_obs["cur_close"]
 
-    raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"]
+    # 威科夫事件链 × 波谷台阶线共振
+    confluence = analyze_wyckoff_pct_confluence(wyckoff, pct_info, cur_c)
+
+    raw_sum = wyckoff["score"] + dow["score"] + wave["score"] + obv["score"] + confluence["score"]
     pos_score = (8 if core_obs["above_niuxiong"] else -8) + (6 if core_obs["juece_info"]["is_above"] else -6)
     gross_score = raw_sum + pos_score
 
@@ -487,7 +543,6 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
     else: bias_label = "⚪ 多空分歧/高冲突（观望为主，等方向突破）"
 
     ns_p, nr_p, jc_p, def_p = pct_info["nearest_support"]["price"], pct_info["nearest_resistance"]["price"], core_obs["juece_info"]["juece_price"], dow["defense_main"]
-    cur_c = core_obs["cur_close"]
 
     # 双轨制止损：稳健模式用大周期结构位，情绪模式锁死最大 -5% 紧止损
     struct_inval = min(def_p, ns_p) if cur_c >= def_p else ns_p
@@ -527,6 +582,9 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
         "mode": mode, "mode_label": MODE_LABELS[mode],
         "gross_score": gross_score, "penalty": penalty, "net_score": net_score,
         "pos_score": pos_score, "bias_label": bias_label, "conflicts": conflicts,
+        "confluence": confluence,
+        "confluence_tag": confluence["tag"],
+        "confluence_note": confluence["anchor_note"],
         "bull_scenario": bull_scenario, "bear_scenario": bear_scenario,
         "invalidation": invalidation, "inval_price": inval_price,
         "rr_ratio": rr_ratio, "rr_label": rr_label
