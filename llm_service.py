@@ -22,6 +22,20 @@ CONCISE_SYNTHESIS_PROMPT = """【精炼实战解读规范（320–450字，拒�
 
 def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps=None, winrate_info=None, rs_info=None, leader=None) -> str:
     leader = leader or {"summary": "未启用", "degraded": False}
+    confluence = syn.get("confluence") or {}
+    conf_pairs = confluence.get("pairs", [])
+    conf_tag = syn.get("confluence_tag", "中性/无事件共振")
+    conf_note = syn.get("confluence_note", "")
+
+    # 按台阶标签建立「台阶 → 威科夫事件列表」映射，供下方台阶表格联动显示
+    lv_to_events: Dict[str, List[str]] = {}
+    for p in conf_pairs:
+        lbl = p.get("lv_label", "")
+        if not lbl:
+            continue
+        short_ev = f"<b>{p['date']} {p['type']}</b>({p['ev_price']:.2f}, {p['diff_pct']:+.2f}%·{p['match_tag']})"
+        lv_to_events.setdefault(lbl, []).append(short_ev)
+
     ev_items = "".join([
         f"<div class='ev-row'><b>{e['date']} {e['type']}</b> · {e['detail']} → <span class='ev-conf'>{e['confirm']}</span></div>"
         for e in wyckoff.get("events", [])
@@ -74,12 +88,44 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
 
     cur_close = core_obs["cur_close"]
     ns, nr = pct_info["nearest_support"], pct_info["nearest_resistance"]
+
+    def _ev_cell(lv_label: str) -> str:
+        matched = lv_to_events.get(lv_label, [])
+        if matched:
+            return f"<span style='color:#fbbf24;font-size:0.78rem;'>{' / '.join(matched)}</span>"
+        return "<span style='color:#64748b;font-size:0.76rem;'>—</span>"
+
     lvl_rows = []
     for lv in reversed(pct_info.get("resistance_nearby", [])):
-        lvl_rows.append(f"<tr><td><span class='q-badge q-res'>上方压力</span></td><td>{lv['label']}</td><td class='q-num q-red'>{lv['price']:.2f}</td><td>{lv['diff_desc']}</td></tr>")
-    lvl_rows.append(f"<tr class='q-cur-row'><td><span class='q-badge q-cur'>现价</span></td><td>波谷低价 {pct_info['base_low']:.2f} ({pct_info['base_date']})</td><td class='q-num'>{cur_close:.2f}</td><td>+{pct_info['cur_gain_pct']}%</td></tr>")
+        lvl_rows.append(
+            f"<tr><td><span class='q-badge q-res'>上方压力</span></td>"
+            f"<td>{lv['label']}</td>"
+            f"<td class='q-num q-red'>{lv['price']:.2f}</td>"
+            f"<td>{lv['diff_desc']}</td>"
+            f"<td>{_ev_cell(lv['label'])}</td></tr>"
+        )
+    base_lv_ev = _ev_cell("0%(波谷低价基准)")
+    lvl_rows.append(
+        f"<tr class='q-cur-row'><td><span class='q-badge q-cur'>现价</span></td>"
+        f"<td>波谷低价 {pct_info['base_low']:.2f} ({pct_info['base_date']})</td>"
+        f"<td class='q-num'>{cur_close:.2f}</td>"
+        f"<td>+{pct_info['cur_gain_pct']}%</td>"
+        f"<td>{base_lv_ev}</td></tr>"
+    )
     for lv in reversed(pct_info.get("support_nearby", [])):
-        lvl_rows.append(f"<tr><td><span class='q-badge q-sup'>下方支撑</span></td><td>{lv['label']}</td><td class='q-num q-green'>{lv['price']:.2f}</td><td>{lv['diff_desc']}</td></tr>")
+        lvl_rows.append(
+            f"<tr><td><span class='q-badge q-sup'>下方支撑</span></td>"
+            f"<td>{lv['label']}</td>"
+            f"<td class='q-num q-green'>{lv['price']:.2f}</td>"
+            f"<td>{lv['diff_desc']}</td>"
+            f"<td>{_ev_cell(lv['label'])}</td></tr>"
+        )
+
+    conf_banner = (
+        f"<div style='margin:6px 0;padding:6px 10px;border-radius:6px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.28);font-size:0.8rem;'>"
+        f"<b>🔗 威科夫×台阶共振：</b><span style='color:#fbbf24;'>{conf_tag}</span>"
+        f"<div style='color:#cbd5e1;font-size:0.76rem;margin-top:2px;'>{conf_note}</div></div>"
+    ) if conf_note else ""
 
     return f"""
     <div class="syn-card">
@@ -94,6 +140,7 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
         <span>📊 <b>胜率：</b>{wr_txt}</span>
         <span>🧭 <b>强弱：</b>{rs_txt}</span>
       </div>
+      {conf_banner}
       <div class="syn-conf-box">
         <div style="font-size:0.78rem;color:#fca5a5;font-weight:bold;margin-bottom:2px;">冲突检测与扣分：</div>
         {conflict_html}
@@ -135,9 +182,9 @@ def render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_ob
     </div>
 
     <div class="py-quant-card">
-      <div class="py-quant-title">📍 关键台阶线位（{pct_info['anchor_mode']} · 支撑 {ns['price']:.2f} / 压力 {nr['price']:.2f}）</div>
+      <div class="py-quant-title">📍 关键台阶线位 × 威科夫事件共振（{pct_info['anchor_mode']} · 支撑 {ns['price']:.2f} / 压力 {nr['price']:.2f}）</div>
       <table class="q-table">
-        <thead><tr><th>方向</th><th>百分比台阶</th><th>前复权价</th><th>与现价差值</th></tr></thead>
+        <thead><tr><th>方向</th><th>百分比台阶</th><th>前复权价</th><th>与现价差值</th><th>威科夫事件共振</th></tr></thead>
         <tbody>{''.join(lvl_rows)}</tbody>
       </table>
     </div>
