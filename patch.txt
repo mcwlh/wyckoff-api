@@ -1,8 +1,0 @@
-<<<FILE: templates/index.html>>>
-<<<<<<< SEARCH
-          <select id="mode">
-            <option value="emotion" selected>🔥 强势情绪模式</option>
-          </select>
-=======
-          <input type="hidden" id="mode" value="emotion">
->>>>>>> REPLACE
