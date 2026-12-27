@@ -589,10 +589,7 @@ function cleanAndFlattenLayout() {
       if (txt.includes('牛熊线') && txt.includes('决策线') && txt.includes('净证据分')) {
         el.classList.add('compact-pill-row');
         Array.from(el.children).forEach(child => {
-          // 直接从中文/数字开始截取，彻底去掉前面所有图标（无论是否包在子标签里）
-          const txt = (child.textContent || '').trim();
-          const m = txt.match(/[\u4e00-\u9fa5A-Za-z0-9].*/s);
-          if (m) child.textContent = m[0];
+          child.innerHTML = child.innerHTML.replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '');
         });
       }
     }
