@@ -842,8 +842,9 @@ function renderBoxBreakoutPills(bb) {
   pills.push(`<span class="box-pill ${mainCls}">${bb.tag || '-'}</span>`);
 
   (bb.boxes || []).forEach(b => {
+    const shortName = (b.name || '').replace('箱体', '');
     if (!b.ok) {
-      pills.push(`<span class="box-pill cool">📦 ${b.name}(${b.window}根):样本不足</span>`);
+      pills.push(`<span class="box-pill cool">📦 ${shortName}(${b.window}):样本不足</span>`);
       return;
     }
     const cls = b.broken ? (bb.vol_price_ok ? 'hot' : 'warn') : (b.dist_high_pct >= -3.0 ? 'warn' : 'cool');
@@ -852,7 +853,7 @@ function renderBoxBreakoutPills(bb) {
     const hm = b.high_pct_match;
     const resTxt = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
       ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
-    pills.push(`<span class="box-pill ${cls}">${icon} ${b.name}(${b.window}根):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
+    pills.push(`<span class="box-pill ${cls}">${icon} ${shortName}(${b.window}):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
   });
 
   const vpCls = bb.vol_price_ok ? 'hot' : 'cool';

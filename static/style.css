@@ -330,5 +330,18 @@
     background: rgba(30, 58, 138, 0.35);
     color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
   }
+  /* ★ 四期箱体胶囊：小字体保留完整信息 */
+  .box-badge-row {
+    gap: 4px !important;
+    margin: 4px 0 !important;
+    padding: 0 !important;
+  }
+  .box-pill {
+    gap: 3px !important;
+    padding: 2px 7px !important;
+    font-size: 0.68rem !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
+  }
 
 
