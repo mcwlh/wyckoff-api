@@ -283,10 +283,9 @@ def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dic
 >>>>>>> REPLACE
 <<<FILE: main.py>>>
 <<<<<<< SEARCH
-    fetch_index_benchmark
+    lock_tdx_prices, fetch_index_benchmark, fetch_realtime_quote,
 =======
-    fetch_index_benchmark,
-    fetch_recent_intraday_extrema
+    lock_tdx_prices, fetch_index_benchmark, fetch_recent_intraday_extrema, fetch_realtime_quote,
 >>>>>>> REPLACE
 <<<FILE: main.py>>>
 <<<<<<< SEARCH
