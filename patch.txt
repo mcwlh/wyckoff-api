@@ -1,33 +1,36 @@
-<<<FILE: main.py>>>
+<<<FILE: indicators.py>>>
 <<<<<<< SEARCH
-APP_VERSION = "7.9.4.3"
-CACHE_VER = "v7943"
+MODE_LABELS = {"emotion": "强势情绪模式", "steady": "稳健波段模式"}
 =======
-APP_VERSION = "7.9.4.4"
-CACHE_VER = "v7944"
+MODE_LABELS = {"emotion": "强势情绪模式"}
+>>>>>>> REPLACE
+<<<FILE: llm_service.py>>>
+<<<<<<< SEARCH
+2. **模式匹配与仓位建议**：结合当前风偏模式（强势情绪/稳健波段）、盈亏比与大盘强弱，给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议。
+=======
+2. **模式匹配与仓位建议**：结合当前强势情绪模式、盈亏比与大盘强弱，给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议。
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>A股研判终端 v7.9.4.3</title>
-<link rel="stylesheet" href="/static/style.css?v=7.9.4.3">
 =======
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<title>A股研判终端 v7.9.4.4</title>
-<link rel="stylesheet" href="/static/style.css?v=7.9.4.4">
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
-        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.3</small></span>
         <button id="toggle-side-btn" class="btn-sec" style="min-height:26px;padding:1px 8px;font-size:0.74rem;" onclick="toggleSidePanel()">隐藏涨停榜</button>
 =======
-        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.4</small></span>
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
-<script src="/static/app.js?v=7.9.4.3"></script>
+          <select id="mode">
+            <option value="emotion" selected>🔥 强势情绪模式</option>
+            <option value="steady">🛡️ 稳健波段模式</option>
+          </select>
 =======
-<script src="/static/app.js?v=7.9.4.4"></script>
+          <select id="mode">
+            <option value="emotion" selected>🔥 强势情绪模式</option>
+          </select>
 >>>>>>> REPLACE
 <<<FILE: static/app.js>>>
 <<<<<<< SEARCH
