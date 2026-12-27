@@ -787,7 +787,39 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
   const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
   renderConfluenceStage(p);
+  renderBoxBreakoutPills(p.box_breakout);
   renderMemoryBar(p.symbol);
+}
+
+function renderBoxBreakoutPills(bb) {
+  const row = document.getElementById('box-badge-row');
+  if (!row) return;
+  if (!bb || !bb.ok) { row.style.display = 'none'; row.innerHTML = ''; return; }
+  row.style.display = 'flex';
+
+  const pills = [];
+  const mainCls = bb.vol_price_ok && (bb.tag || '').includes('破') ? 'hot'
+    : ((bb.tag || '').includes('破') || (bb.tag || '').includes('临近') ? 'warn' : 'cool');
+  pills.push(`<span class="box-pill ${mainCls}">${bb.tag || '-'}</span>`);
+
+  (bb.boxes || []).forEach(b => {
+    if (!b.ok) {
+      pills.push(`<span class="box-pill cool">📦 ${b.name}(${b.window}根):样本不足</span>`);
+      return;
+    }
+    const cls = b.broken ? (bb.vol_price_ok ? 'hot' : 'warn') : (b.dist_high_pct >= -3.0 ? 'warn' : 'cool');
+    const icon = b.broken ? '🚀' : (b.dist_high_pct >= -3.0 ? '🔥' : '📦');
+    const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
+    const hm = b.high_pct_match;
+    const resTxt = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
+      ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
+    pills.push(`<span class="box-pill ${cls}">${icon} ${b.name}(${b.window}根):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
+  });
+
+  const vpCls = bb.vol_price_ok ? 'hot' : 'cool';
+  pills.push(`<span class="box-pill ${vpCls}">📊 量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·量比${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '线上' : '线下'}</span>`);
+
+  row.innerHTML = pills.join('');
 }
 
 function loadSnapshotFromSelect() {
@@ -1225,6 +1257,7 @@ function renderCompareResult(d) {
         <div class="cmp-kv"><span>净证据分</span><span>${it.net_score >= 0 ? '+' : ''}${it.net_score} (惩罚-${it.penalty})</span></div>
         <div class="cmp-kv"><span>龙头层级</span><span>${it.tier || '-'}${it.degraded ? ' 🛑降级' : ''}</span></div>
         <div class="cmp-kv"><span>倾向/盈亏</span><span>${it.bias_short || '-'}</span></div>
+        <div class="cmp-kv"><span>四期箱体</span><span>${it.box_tag || '-'}</span></div>
         <div class="cmp-kv"><span>威科夫共振</span><span>${it.confluence_tag || '-'}</span></div>
         <div class="cmp-kv"><span>失效止损</span><span>${it.invalidation || '-'}</span></div>
         <button class="cmp-deep-btn" onclick="jumpToDeepAnalyze('${it.symbol}')">🔍 深度研判此股</button>
@@ -1244,6 +1277,7 @@ function renderCompareResult(d) {
         ${row('盈亏比', it => it.rr_label || '-')}
         ${row('60日胜率', it => it.winrate_summary || '-')}
         ${row('相对强度', it => it.rs_summary || '-')}
+        ${row('四期箱体', it => it.box_tag || '-')}
         ${row('冲突项数', it => it.conflicts_count)}
       </tbody>
     </table>

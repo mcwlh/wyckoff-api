@@ -1301,3 +1301,126 @@ def compute_multi_horizon_hitrate(
         "summary": " ｜ ".join([f"{r['label']}:{r['rate']:.1f}%({r['hits']}/{r['total']})" for r in rows if r["total"] > 0]) or "样本不足"
     }
 
+
+def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq: str = "d") -> Dict[str, Any]:
+    """
+    短 / 中 / 长 / 超长 四周期箱体突破 × 量价齐升 × 百分比价格线（纯统计与展示，不参与原有评分）
+    """
+    n = len(df)
+    if n < 20:
+        return {
+            "ok": False,
+            "tag": "⏳ 样本不足",
+            "vol_price_ok": False,
+            "pct_chg": 0.0,
+            "vol_ratio": 0.0,
+            "above_obv_ma": False,
+            "boxes": [],
+            "next_pct_res": None,
+            "summary": "K线样本不足，暂无法计算多周期箱体"
+        }
+
+    if freq == "d":
+        specs = [("短箱体", 45, 8), ("中箱体", 120, 15), ("长箱体", 250, 20), ("超长箱体", 500, 30)]
+    else:
+        specs = [("短箱体", 45, 6), ("中箱体", 90, 12), ("长箱体", 180, 18), ("超长箱体", 360, 25)]
+
+    latest = df.iloc[-1]
+    cur_close = round(float(latest["close"]), 2)
+    pct_chg = round(float(latest["pct_chg"]), 2) if pd.notna(latest["pct_chg"]) else 0.0
+    vol_ratio = round(float(latest["vol_ratio"]), 2) if ("vol_ratio" in df.columns and pd.notna(latest["vol_ratio"])) else 1.0
+    obv_val = float(latest["obv"]) if ("obv" in df.columns and pd.notna(latest["obv"])) else 0.0
+    obv_ma10 = float(latest["obv_ma10"]) if ("obv_ma10" in df.columns and pd.notna(latest["obv_ma10"])) else obv_val
+    above_obv_ma = obv_val >= obv_ma10
+
+    vol_price_ok = (pct_chg >= 2.0) and (vol_ratio >= 1.5) and above_obv_ma
+    levels = pct_info.get("levels", [])
+
+    def _match_pct(price: float) -> Dict[str, Any]:
+        if not levels or price <= 0:
+            return {"label": "-", "price": 0.0, "diff_pct": 0.0, "match_tag": "无基准"}
+        lv = min(levels, key=lambda x: abs(price - float(x["price"])))
+        lp = float(lv["price"])
+        diff_pct = round((price - lp) / max(0.01, lp) * 100.0, 2)
+        ad = abs(diff_pct)
+        if ad <= 2.0:
+            m_tag = "🎯强共振"
+        elif ad <= 4.5:
+            m_tag = "贴合"
+        else:
+            m_tag = "未贴合"
+        return {
+            "label": _short_pct_label(lv["label"]),
+            "price": lp,
+            "diff_pct": diff_pct,
+            "match_tag": m_tag
+        }
+
+    boxes = []
+    broken_list = []
+    for name, win, tail_skip in specs:
+        if n < win:
+            boxes.append({
+                "name": name, "window": win, "ok": False,
+                "status": "样本不足", "broken": False, "box_high": 0.0, "box_low": 0.0,
+                "amp_pct": 0.0, "dist_high_pct": 0.0,
+                "high_pct_match": None, "low_pct_match": None
+            })
+            continue
+        sub = df.tail(win)
+        base_len = max(10, win - tail_skip)
+        base = sub.iloc[:base_len]
+        box_high = round(float(base["high"].quantile(0.95)), 2)
+        box_low = round(float(base["low"].quantile(0.05)), 2)
+        amp_pct = round((box_high - box_low) / max(0.01, box_low) * 100.0, 1)
+        dist_high_pct = round((cur_close - box_high) / max(0.01, box_high) * 100.0, 2)
+        broken = cur_close > box_high * 1.005
+        if broken:
+            broken_list.append(name)
+            status = "量价突破" if vol_price_ok else "缩量突破"
+        elif dist_high_pct >= -3.0:
+            status = "临近上沿"
+        elif cur_close < box_low * 0.995:
+            status = "跌破下沿"
+        else:
+            status = "箱体蓄势"
+
+        boxes.append({
+            "name": name, "window": win, "ok": True,
+            "status": status, "broken": broken,
+            "box_high": box_high, "box_low": box_low,
+            "amp_pct": amp_pct, "dist_high_pct": dist_high_pct,
+            "high_pct_match": _match_pct(box_high),
+            "low_pct_match": _match_pct(box_low)
+        })
+
+    b_set = set(broken_list)
+    if {"短箱体", "中箱体", "长箱体", "超长箱体"}.issubset(b_set):
+        tag = "👑 四期全破·量价齐升" if vol_price_ok else "⚠️ 四期全破(量能待确认)"
+    elif {"短箱体", "中箱体", "长箱体"}.issubset(b_set):
+        tag = "🔥 三期共振突破·量价齐升" if vol_price_ok else "⚠️ 三期突破(量能待确认)"
+    elif {"短箱体", "中箱体"}.issubset(b_set):
+        tag = "🚀 中短共振突破·量价齐升" if vol_price_ok else "⚠️ 中短突破(量能待确认)"
+    elif "短箱体" in b_set:
+        tag = "⚡ 短线突破·量价齐升" if vol_price_ok else "⚠️ 短线突破(防诱多)"
+    elif any(b.get("ok") and b.get("dist_high_pct", -99) >= -3.0 for b in boxes):
+        tag = "👀 临近箱体上沿"
+    else:
+        tag = "⏳ 箱体内蓄势"
+
+    next_res = pct_info.get("nearest_resistance")
+    summary_parts = [tag]
+    if next_res:
+        summary_parts.append(f"下一台阶 {next_res['price']:.2f}元({_short_pct_label(next_res['label'])})")
+    return {
+        "ok": True,
+        "tag": tag,
+        "vol_price_ok": vol_price_ok,
+        "pct_chg": pct_chg,
+        "vol_ratio": vol_ratio,
+        "above_obv_ma": above_obv_ma,
+        "boxes": boxes,
+        "next_pct_res": next_res,
+        "summary": " ｜ ".join(summary_parts)
+    }
+

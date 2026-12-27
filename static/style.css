@@ -220,3 +220,28 @@
   @media (max-width: 780px) {
     .cmp-input-grid, .cmp-cards-grid { grid-template-columns: 1fr; }
   }
+
+  /* 同款胶囊图标徽章：四周期箱体突破 × 百分比价格线 */
+  .box-badge-row {
+    display: flex; flex-wrap: wrap; gap: 6px;
+    margin: 8px 0 6px; padding: 2px 0;
+  }
+  .box-pill {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 10px; border-radius: 999px;
+    font-size: 0.78rem; font-weight: 700; line-height: 1.25;
+    white-space: nowrap;
+  }
+  .box-pill.hot {
+    background: linear-gradient(90deg, #ef4444 0%, #f59e0b 100%);
+    color: #fff; border: 1px solid #fbbf24;
+    box-shadow: 0 0 8px rgba(245, 158, 11, 0.28);
+  }
+  .box-pill.warn {
+    background: rgba(245, 158, 11, 0.16);
+    color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.55);
+  }
+  .box-pill.cool {
+    background: rgba(30, 58, 138, 0.35);
+    color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
+  }

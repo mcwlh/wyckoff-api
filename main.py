@@ -24,15 +24,15 @@ from indicators import (
     compute_synthesis_engine, compute_backtest_recap, compute_recent_winrate_fast,
     compute_relative_strength, compute_pct_levels, compute_ma_trend_score,
     compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats,
-    build_confluence_payload, compute_multi_horizon_hitrate
+    build_confluence_payload, compute_multi_horizon_hitrate, analyze_multi_box_breakout
 )
 from llm_service import (
     LLM_MODEL, LLM_FALLBACK_MODEL, CONCISE_SYNTHESIS_PROMPT,
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.9.4.5"
-CACHE_VER = "v7945"
+APP_VERSION = "7.9.4.6"
+CACHE_VER = "v7946"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -277,6 +277,7 @@ def get_wyckoff_data(
                 elif pt == "收盘价":
                     p["intraday_time"] = "15:00"
     confluence_data = build_confluence_payload(wyckoff, pct_info, syn)
+    box_breakout = analyze_multi_box_breakout(df, pct_info, freq=freq)
     if freq == "d":
         confluence_data["hitrate"] = compute_multi_horizon_hitrate(df, horizons=[5, 10, 20, 30, 60], lookback=120)
     recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
@@ -293,6 +294,7 @@ def get_wyckoff_data(
         "pct_info": pct_info, "core_obs": {**core_obs, "ui_core_banner": enhanced_banner},
         "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "leader": leader, "syn": syn,
         "confluence_data": confluence_data,
+        "box_breakout": box_breakout,
         "zt_zb_stats": zt_zb_stats, "idx_bench": idx_bench,
         "recaps": recaps, "winrate_info": winrate_info, "rs_info": rs_info,
         "degraded_banner": degraded_banner, "quant_tables_html": quant_tables_html
@@ -375,6 +377,7 @@ def analyze_stock_stream(req: AnalyzeReq):
             "bias_short": syn["bias_label"].split("（")[0], "zt_zb_summary": data["zt_zb_stats"]["summary"],
             "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
             "confluence_data": data["confluence_data"],
+            "box_breakout": data["box_breakout"],
             "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
             "data_elapsed_sec": round(time.time() - t0, 2)
         }
@@ -518,6 +521,7 @@ def compare_stocks(req: CompareReq):
                 "rs_summary": (d.get("rs_info") or {}).get("summary", "暂无"),
                 "zt_zb_summary": (d.get("zt_zb_stats") or {}).get("summary", "暂无"),
                 "conflicts_count": len(syn.get("conflicts") or []),
+                "box_tag": (d.get("box_breakout") or {}).get("tag", "-"),
             })
         except Exception as e:
             errors.append({"symbol": sym, "error": str(e)[:120]})
