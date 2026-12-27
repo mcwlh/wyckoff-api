@@ -246,16 +246,4 @@
     color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
   }
 
-  /* 更新日志折叠备注 */
-  .changelog-box {
-    margin: 6px 0 8px; padding: 6px 10px;
-    border-radius: 8px; background: rgba(15, 23, 42, 0.72);
-    border: 1px solid rgba(51, 65, 85, 0.8);
-    font-size: 0.75rem; color: #94a3b8;
-  }
-  .changelog-box summary {
-    cursor: pointer; font-weight: 700; color: #cbd5e1; list-style: none;
-  }
-  .changelog-box summary::-webkit-details-marker { display: none; }
-  .changelog-box ul { margin: 6px 0 2px 16px; padding: 0; line-height: 1.55; }
-  .changelog-box li b { color: #fbbf24; }
+

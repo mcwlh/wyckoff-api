@@ -791,25 +791,7 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   renderMemoryBar(p.symbol);
 }
 
-// ★ 从独立文件 static/CHANGELOG.md 读取更新日志
-async function loadChangelog() {
-  const box = document.getElementById('changelog-list');
-  if (!box) return;
-  try {
-    const res = await fetch('/static/CHANGELOG.md?t=' + Date.now());
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const md = await res.text();
-    const lines = md.split(/\r?\n/).filter(l => l.trim().startsWith('- '));
-    if (!lines.length) { box.innerHTML = '<ul><li>暂无记录</li></ul>'; return; }
-    box.innerHTML = '<ul>' + lines.map(l => {
-      const txt = l.replace(/^-\s+/, '').replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
-      return `<li>${txt}</li>`;
-    }).join('') + '</ul>';
-  } catch (e) {
-    box.innerHTML = '<ul><li>更新日志加载失败（请确认已创建 static/CHANGELOG.md）</li></ul>';
-  }
-}
-document.addEventListener('DOMContentLoaded', loadChangelog);
+
 
 function renderBoxBreakoutPills(bb) {
   const row = document.getElementById('box-badge-row');
