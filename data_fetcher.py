@@ -24,6 +24,7 @@ BASE_DF_CACHE: Dict[tuple, tuple] = {}
 MARKET_CACHE: Dict[tuple, tuple] = {}
 NAME_CACHE: Dict[str, str] = {}
 INDEX_BENCHMARK_CACHE: Dict[str, tuple] = {}
+TREND_CACHE: Dict[str, tuple] = {}
 BS_LOCK = threading.Lock()
 FETCH_POOL = ThreadPoolExecutor(max_workers=12)
 
@@ -307,3 +308,95 @@ def fetch_from_baostock(bs_code: str, start_date: str, end_date: str, freq: str 
             return df
         finally:
             bs.logout()
+
+
+def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dict[str, Any]]:
+    """
+    极速获取近 5 个交易日的分时极值时间（最高价时刻 / 最低价时刻 / 收盘 15:00）。
+    返回: { "YYYYMMDD": {"high": {"p": float, "t": "HH:MM"}, "low": {"p": float, "t": "HH:MM"}} }
+    主用腾讯 5 日分时接口，失败时静默降级到东方财富 trends2 接口；带缓存与 2s 短超时，保证速度。
+    """
+    now_ts = time.time()
+    ttl = 60.0 if is_cn_trading_time() else 3600.0
+    if ts_code in TREND_CACHE:
+        c_ts, c_data = TREND_CACHE[ts_code]
+        if now_ts - c_ts < ttl:
+            return c_data
+
+    result: Dict[str, Dict[str, Any]] = {}
+
+    # 1. 主用：腾讯 5 日分时接口
+    try:
+        url = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
+        params = {"code": sina_code}
+        headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
+        resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=2.0).json()
+        days_node = ((resp.get("data") or {}).get(sina_code) or {}).get("data") or []
+        for day_item in days_node:
+            d_str = str(day_item.get("date", "")).replace("-", "")
+            rows = day_item.get("data") or []
+            if not d_str or not rows:
+                continue
+            hi_p, hi_t = -1.0, ""
+            lo_p, lo_t = 1e18, ""
+            for r in rows:
+                parts = str(r).split(" ")
+                if len(parts) >= 2:
+                    t_raw = parts[0]
+                    t_fmt = f"{t_raw[:2]}:{t_raw[2:4]}" if len(t_raw) >= 4 else t_raw
+                    try:
+                        p = float(parts[1])
+                    except ValueError:
+                        continue
+                    if p > hi_p:
+                        hi_p, hi_t = p, t_fmt
+                    if 0 < p < lo_p:
+                        lo_p, lo_t = p, t_fmt
+            if hi_p > 0 and lo_p < 1e17:
+                result[d_str] = {
+                    "high": {"p": round(hi_p, 2), "t": hi_t},
+                    "low": {"p": round(lo_p, 2), "t": lo_t},
+                }
+    except Exception:
+        pass
+
+    # 2. 兜底：东方财富 trends2 近 5 日分时
+    if not result:
+        try:
+            code_num, suffix = ts_code.split(".")
+            secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
+            url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
+            params = {
+                "secid": secid,
+                "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
+                "fields2": "f51,f52,f53,f54,f55,f56,f57,f58",
+                "ndays": "5",
+                "iscr": "0",
+            }
+            headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
+            resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=2.0).json()
+            trends = (resp.get("data") or {}).get("trends") or []
+            for item in trends:
+                parts = str(item).split(",")
+                if len(parts) >= 4:
+                    dt_str = parts[0]  # "YYYY-MM-DD HH:MM"
+                    d_str = dt_str[:10].replace("-", "")
+                    t_fmt = dt_str[11:16]
+                    try:
+                        p = float(parts[2])
+                    except ValueError:
+                        continue
+                    slot = result.setdefault(
+                        d_str,
+                        {"high": {"p": -1.0, "t": ""}, "low": {"p": 1e18, "t": ""}},
+                    )
+                    if p > slot["high"]["p"]:
+                        slot["high"] = {"p": round(p, 2), "t": t_fmt}
+                    if 0 < p < slot["low"]["p"]:
+                        slot["low"] = {"p": round(p, 2), "t": t_fmt}
+        except Exception:
+            pass
+
+    if result:
+        TREND_CACHE[ts_code] = (now_ts, result)
+    return result

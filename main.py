@@ -15,7 +15,7 @@ from pydantic import BaseModel
 from data_fetcher import (
     HIST_DAY_CACHE, BASE_DF_CACHE, MARKET_CACHE, NAME_CACHE, FETCH_POOL, FREQ_LABELS,
     get_beijing_now, is_cn_trading_time, get_dynamic_cache_ttl, normalize_code,
-    lock_tdx_prices, fetch_index_benchmark, fetch_realtime_quote,
+    lock_tdx_prices, fetch_index_benchmark, fetch_recent_intraday_extrema, fetch_realtime_quote,
     fetch_from_tencent_qfq, fetch_from_eastmoney_tdx, fetch_from_baostock
 )
 from indicators import (
@@ -259,6 +259,23 @@ def get_wyckoff_data(
     rs_info = compute_relative_strength(df, idx_bench) if freq == "d" else {"ok": False, "summary": "分钟级不统计"}
     leader = evaluate_leader_profile(df, freq=freq, zt_zb_stats=zt_zb_stats, rs_info=rs_info, idx_bench=idx_bench)
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
+    # 极速补充近 5 日威科夫事件的分时极值时间（带缓存+2s超时，失败不影响主流程）
+    intraday_map = {}
+    try:
+        intraday_map = fetch_recent_intraday_extrema(ts_code, sina_code)
+    except Exception:
+        intraday_map = {}
+    if intraday_map and isinstance(syn.get("confluence"), dict):
+        for p in syn["confluence"].get("pairs", []):
+            d_key = str(p.get("date", "")).replace("-", "")
+            if d_key in intraday_map:
+                pt = p.get("price_type", "收盘价")
+                if pt == "最低价":
+                    p["intraday_time"] = intraday_map[d_key]["low"]["t"]
+                elif pt == "最高价":
+                    p["intraday_time"] = intraday_map[d_key]["high"]["t"]
+                elif pt == "收盘价":
+                    p["intraday_time"] = "15:00"
     confluence_data = build_confluence_payload(wyckoff, pct_info, syn)
     recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
 

@@ -101,7 +101,8 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
                 conf, ev_score, conf_state = "待确认(观察后续2日是否守住下沿)", 6, "pending"
             events.append({
                 "date": d, "type": "Spring(震仓)", "code": "Spring",
-                "trigger_price": round(l, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "trigger_price": round(l, 2), "price_type": "最低价",
+                "close_price": round(c, 2), "vol_ratio": round(vr, 2),
                 "detail": f"探低{l:.2f}收回{c:.2f}(下影{lo_sh:.1f}%, 量比{vr:.2f})",
                 "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
             })
@@ -115,7 +116,8 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
                 conf, ev_score, conf_state = "待确认(看是否站稳上沿)", 10, "pending"
             events.append({
                 "date": d, "type": "SOS(强势突破)", "code": "SOS",
-                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "trigger_price": round(c, 2), "price_type": "收盘价",
+                "close_price": round(c, 2), "vol_ratio": round(vr, 2),
                 "detail": f"放量+{pct:.1f}%收{c:.2f}(量比{vr:.2f})",
                 "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
             })
@@ -129,7 +131,8 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
                 conf, ev_score, conf_state = "待确认(警惕次日低走)", -10, "pending"
             events.append({
                 "date": d, "type": "UT(上冲回落)", "code": "UT",
-                "trigger_price": round(h, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "trigger_price": round(h, 2), "price_type": "最高价",
+                "close_price": round(c, 2), "vol_ratio": round(vr, 2),
                 "detail": f"冲高{h:.2f}回落{c:.2f}(上影{up_sh:.1f}%, 量比{vr:.2f})",
                 "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
             })
@@ -143,7 +146,8 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
                 conf, ev_score, conf_state = "待确认(观察反抽能否收复)", -12, "pending"
             events.append({
                 "date": d, "type": "SOW(弱势破位)", "code": "SOW",
-                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "trigger_price": round(c, 2), "price_type": "收盘价",
+                "close_price": round(c, 2), "vol_ratio": round(vr, 2),
                 "detail": f"放量{pct:.1f}%收{c:.2f}(量比{vr:.2f})",
                 "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
             })
@@ -151,7 +155,8 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
         elif i >= n - 12 and l <= tr_mid and c >= tr_low and vr <= 0.78 and pct > -1.0:
             events.append({
                 "date": d, "type": "ST/LPS(缩量测试)", "code": "ST",
-                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "trigger_price": round(c, 2), "price_type": "收盘价",
+                "close_price": round(c, 2), "vol_ratio": round(vr, 2),
                 "detail": f"缩量回踩{c:.2f}(量比{vr:.2f})",
                 "confirm": "良性洗盘信号" if c >= o else "观察放量阳线",
                 "conf_state": "confirmed" if c >= o else "pending",
@@ -252,6 +257,7 @@ def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, 
         ev_code = ev.get("code", ev_type.split("(")[0])
         ev_date = ev.get("date", "")
         ev_price = _extract_event_price(ev, cur_close)
+        price_type = ev.get("price_type", "收盘价")
         conf_state = ev.get("conf_state", "pending")
 
         nearest_lv = min(levels, key=lambda lv: abs(ev_price - lv["price"]))
@@ -287,11 +293,12 @@ def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, 
 
         pairs.append({
             "date": ev_date, "type": ev_type, "code": ev_code,
-            "ev_price": ev_price, "lv_label": lv_label, "lv_short": lv_short,
+            "ev_price": ev_price, "price_type": price_type,
+            "lv_label": lv_label, "lv_short": lv_short,
             "lv_price": lv_price, "diff_pct": diff_pct,
             "match_tag": match_tag, "match_level": match_level,
             "conf_state": conf_state, "badge": badge,
-            "summary": f"{ev_date} {ev_code}({ev_price:.2f}) ↔ {lv_short}({lv_price:.2f}, {diff_pct:+.2f}%·{match_tag})"
+            "summary": f"{ev_date} {ev_code}({price_type} {ev_price:.2f}) ↔ {lv_short}({lv_price:.2f}, {diff_pct:+.2f}%·{match_tag})"
         })
 
     codes = [p["code"] for p in pairs]
@@ -1030,8 +1037,11 @@ def build_confluence_payload(
     for p in pairs:
         m_lvl = p.get("match_level", "far")
         align = "STRONG_MATCH" if m_lvl == "exact" else ("MATCH" if m_lvl == "valid" else "NORMAL")
+        pt = p.get("price_type", "收盘价")
+        it = p.get("intraday_time", "")
+        time_tag = f" {it}" if it else ""
         events_ui.append({
-            "event": f"{p.get('date', '')} {p.get('code', '')} ({p.get('ev_price', 0):.2f}元)",
+            "event": f"{p.get('date', '')}{time_tag} {p.get('code', '')} ({pt} {p.get('ev_price', 0):.2f}元)",
             "associated_zone": f"{p.get('lv_short', '')} {p.get('lv_price', 0):.2f}元 ({p.get('diff_pct', 0):+.2f}%·{p.get('match_tag', '')})",
             "alignment": align
         })
