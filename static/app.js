@@ -571,6 +571,7 @@ function renderCoreRuler(text) {
 }
 
 function renderConfluenceStage(p) {
+  try { renderBoxBreakoutPills(p && p.box_breakout); } catch (e) { console.error(e); }
   const stage = document.getElementById('confluence-stage');
   const badge = document.getElementById('conf-score-badge');
   const hint = document.getElementById('conf-range-hint');
