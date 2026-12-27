@@ -1,0 +1,47 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+  // 直接把四期箱体胶囊并入上面「牛熊线 / ... / 卡位/主升龙头」那一栏后面
+  const topRow = document.querySelector('.compact-pill-row');
+  if (topRow) {
+    topRow.querySelectorAll('.box-pill-merged').forEach(n => n.remove());
+  }
+=======
+  // 直接当场查找上面「牛熊线 / ... / 卡位/主升龙头」那一栏
+  let topRow = document.querySelector('.compact-pill-row');
+  if (!topRow) {
+    document.querySelectorAll('div, section').forEach(el => {
+      if (el.id === 'box-badge-row' || el.id === 'confluence-stage') return;
+      if (el.children.length >= 4 && el.children.length <= 15) {
+        const txt = el.textContent || '';
+        if (txt.includes('牛熊线') && txt.includes('决策线') && txt.includes('净证据分')) {
+          el.classList.add('compact-pill-row');
+          topRow = el;
+        }
+      }
+    });
+  }
+  if (topRow) {
+    topRow.querySelectorAll('.box-pill-merged').forEach(n => n.remove());
+  }
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+  if (topRow) {
+    row.querySelectorAll('.box-pill').forEach(p => {
+      p.classList.add('box-pill-merged');
+      topRow.appendChild(p);
+    });
+    row.style.display = 'none';
+  }
+}
+=======
+  if (topRow) {
+    row.querySelectorAll('.box-pill').forEach(p => {
+      p.classList.add('box-pill-merged');
+      topRow.appendChild(p);
+    });
+    row.style.display = 'none';
+  } else {
+    row.style.display = 'flex';
+  }
+}
+>>>>>>> REPLACE
