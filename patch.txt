@@ -1,46 +1,44 @@
 <<<FILE: static/style.css>>>
 <<<<<<< SEARCH
-  /* 同款胶囊图标徽章：紧凑版四周期箱体突破 */
-  .box-badge-row {
-    display: flex; flex-wrap: wrap; gap: 4px;
-    margin: 4px 0; padding: 0;
-  }
-  .box-pill {
-    display: inline-flex; align-items: center; gap: 3px;
-    padding: 2px 7px; border-radius: 999px;
-    font-size: 0.7rem; font-weight: 600; line-height: 1.2;
-    white-space: nowrap;
+  .box-pill.cool {
+    background: rgba(30, 58, 138, 0.35);
+    color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
   }
 =======
-  /* 同款胶囊图标徽章：小字体保留完整信息 */
+  .box-pill.cool {
+    background: rgba(30, 58, 138, 0.35);
+    color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
+  }
+  /* ★ 四期箱体胶囊：小字体保留完整信息 */
   .box-badge-row {
-    display: flex; flex-wrap: wrap; gap: 4px;
-    margin: 4px 0; padding: 0;
+    gap: 4px !important;
+    margin: 4px 0 !important;
+    padding: 0 !important;
   }
   .box-pill {
-    display: inline-flex; align-items: center; gap: 3px;
-    padding: 2px 7px; border-radius: 999px;
-    font-size: 0.68rem; font-weight: 600; line-height: 1.2;
-    white-space: nowrap;
+    gap: 3px !important;
+    padding: 2px 7px !important;
+    font-size: 0.68rem !important;
+    font-weight: 600 !important;
+    line-height: 1.2 !important;
   }
 >>>>>>> REPLACE
 
 <<<FILE: static/app.js>>>
 <<<<<<< SEARCH
   (bb.boxes || []).forEach(b => {
-    const shortName = (b.name || '').replace('箱体', '');
     if (!b.ok) {
-      pills.push(`<span class="box-pill cool">${shortName}${b.window}:不足</span>`);
+      pills.push(`<span class="box-pill cool">📦 ${b.name}(${b.window}根):样本不足</span>`);
       return;
     }
     const cls = b.broken ? (bb.vol_price_ok ? 'hot' : 'warn') : (b.dist_high_pct >= -3.0 ? 'warn' : 'cool');
-    const icon = b.broken ? '✓' : (b.dist_high_pct >= -3.0 ? '!' : '·');
+    const icon = b.broken ? '🚀' : (b.dist_high_pct >= -3.0 ? '🔥' : '📦');
     const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
-    pills.push(`<span class="box-pill ${cls}">${icon}${shortName}${b.window} ${b.box_high.toFixed(2)} (${dist})</span>`);
+    const hm = b.high_pct_match;
+    const resTxt = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
+      ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
+    pills.push(`<span class="box-pill ${cls}">${icon} ${b.name}(${b.window}根):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
   });
-
-  const vpCls = bb.vol_price_ok ? 'hot' : 'cool';
-  pills.push(`<span class="box-pill ${vpCls}">量${bb.vol_ratio}x · OBV${bb.above_obv_ma ? '↑' : '↓'}</span>`);
 =======
   (bb.boxes || []).forEach(b => {
     const shortName = (b.name || '').replace('箱体', '');
@@ -56,7 +54,4 @@
       ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
     pills.push(`<span class="box-pill ${cls}">${icon} ${shortName}(${b.window}):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
   });
-
-  const vpCls = bb.vol_price_ok ? 'hot' : 'cool';
-  pills.push(`<span class="box-pill ${vpCls}">📊 量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·量比${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '线上' : '线下'}</span>`);
 >>>>>>> REPLACE
