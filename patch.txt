@@ -1,0 +1,28 @@
+<<<FILE: main.py>>>
+<<<<<<< SEARCH
+APP_VERSION = "7.9.5"
+CACHE_VER = "v795"
+=======
+APP_VERSION = "7.9.6"
+CACHE_VER = "v796"
+>>>>>>> REPLACE
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+<title>A股研判终端 v7.9.5</title>
+<link rel="stylesheet" href="/static/style.css?v=7.9.5">
+=======
+<title>A股研判终端 v7.9.6</title>
+<link rel="stylesheet" href="/static/style.css?v=7.9.6">
+>>>>>>> REPLACE
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.5</small></span>
+=======
+        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.6</small></span>
+>>>>>>> REPLACE
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+<script src="/static/app.js?v=7.9.5"></script>
+=======
+<script src="/static/app.js?v=7.9.6"></script>
+>>>>>>> REPLACE
