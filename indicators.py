@@ -1187,6 +1187,97 @@ def compute_multi_horizon_hitrate(
             "detail": " · ".join(detail_parts) if detail_parts else "无完整样本"
         })
 
+    # 独立统计：冲高卖出成功率 & 回踩低吸成功率（多周期 5/10/20/30/60日）
+    ma5 = pd.Series(closes).rolling(5, min_periods=3).mean().values
+    ma10 = pd.Series(closes).rolling(10, min_periods=5).mean().values
+    ma20 = pd.Series(closes).rolling(20, min_periods=10).mean().values
+
+    surge_sell_sigs = []   # (idx, entry_high, entry_close)
+    pullback_buy_sigs = [] # (idx, entry_low, entry_close)
+
+    for i in range(max(20, start_idx), n):
+        prev_c = closes[i - 1]
+        if prev_c <= 0:
+            continue
+        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
+        max_pct = (h - prev_c) / prev_c * 100.0
+        up_sh = (h - max(o, c)) / max(0.01, c) * 100.0
+        lo_sh = (min(o, c) - l) / max(0.01, c) * 100.0
+
+        # 冲高卖出样本：盘中最高涨幅 >= 3% 且留上影线(>=1.5%) 或 冲高回落收阴
+        if max_pct >= 3.0 and (up_sh >= 1.5 or c < o):
+            surge_sell_sigs.append((i, h, c))
+
+        # 回踩低吸样本：盘中回踩触及 MA5/MA10/MA20 附近(±1.5%)且企稳(收阳或下影线>=1.2%)
+        near_ma = False
+        for ma_val in (ma5[i], ma10[i], ma20[i]):
+            if not np.isnan(ma_val) and ma_val > 0 and abs(l - ma_val) / ma_val <= 0.015:
+                near_ma = True
+                break
+        if near_ma and (c >= o or lo_sh >= 1.2):
+            pullback_buy_sigs.append((i, l, c))
+
+    strategy_rows = []
+    for hz in horizons:
+        # 冲高卖出：后续 N 日内收盘低于冲高日收盘价，或期间最低价较冲高日最高价回撤 >= 3%
+        s_hits, s_tot = 0, 0
+        for idx, eh, ec in surge_sell_sigs:
+            if idx + hz >= n or eh <= 0 or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_l = lows[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            s_tot += 1
+            if fut_c[-1] < ec or (np.min(fut_l) - eh) / eh * 100.0 <= -3.0:
+                s_hits += 1
+
+        # 回踩低吸：后续 N 日内收盘高于回踩日收盘价，或期间最高价较回踩日收盘价上涨 >= 3%
+        b_hits, b_tot = 0, 0
+        for idx, el, ec in pullback_buy_sigs:
+            if idx + hz >= n or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_h = highs[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            b_tot += 1
+            if fut_c[-1] > ec or (np.max(fut_h) - ec) / ec * 100.0 >= 3.0:
+                b_hits += 1
+
+        strategy_rows.append({
+            "horizon": hz,
+            "label": f"{hz}日",
+            "sell_hits": s_hits,
+            "sell_total": s_tot,
+            "sell_rate": round(s_hits / s_tot * 100.0, 1) if s_tot > 0 else None,
+            "buy_hits": b_hits,
+            "buy_total": b_tot,
+            "buy_rate": round(b_hits / b_tot * 100.0, 1) if b_tot > 0 else None,
+        })
+
+    # 基于 5日/10日 胜率生成大白话策略建议
+    short_rows = [sr for sr in strategy_rows if sr["horizon"] in (5, 10)]
+    valid_sell = [sr["sell_rate"] for sr in short_rows if sr["sell_rate"] is not None]
+    valid_buy = [sr["buy_rate"] for sr in short_rows if sr["buy_rate"] is not None]
+    avg_sell = sum(valid_sell) / len(valid_sell) if valid_sell else None
+    avg_buy = sum(valid_buy) / len(valid_buy) if valid_buy else None
+
+    if avg_sell is None and avg_buy is None:
+        strategy_advice = "近期冲高与回踩样本不足，暂以区间观察为主。"
+    elif avg_buy is not None and avg_sell is not None:
+        diff = avg_buy - avg_sell
+        if diff >= 12:
+            strategy_advice = f"偏适合【回踩低吸】（短期平均成功率 {avg_buy:.1f}% vs 冲高卖出 {avg_sell:.1f}%），急拉可酌情持有，回踩均线分批低吸更有优势。"
+        elif diff <= -12:
+            strategy_advice = f"偏适合【冲高卖出】（短期平均成功率 {avg_sell:.1f}% vs 回踩低吸 {avg_buy:.1f}%），盘中急拉注意兑现，回踩谨慎接飞刀。"
+        else:
+            strategy_advice = f"【冲高卖出】({avg_sell:.1f}%) 与【回踩低吸】({avg_buy:.1f}%) 胜率接近，适合按震荡区间节奏高抛低吸。"
+    elif avg_buy is not None:
+        strategy_advice = f"近期以【回踩低吸】为主，短期平均成功率 {avg_buy:.1f}%。"
+    else:
+        strategy_advice = f"近期以【冲高卖出】为主，短期平均成功率 {avg_sell:.1f}%。"
+
     return {
         "ok": True,
         "lookback": lookback,
@@ -1194,6 +1285,8 @@ def compute_multi_horizon_hitrate(
         "signal_types": signal_types,
         "signal_count": len(signals),
         "rows": rows,
+        "strategy_rows": strategy_rows,
+        "strategy_advice": strategy_advice,
         "summary": " ｜ ".join([f"{r['label']}:{r['rate']:.1f}%({r['hits']}/{r['total']})" for r in rows if r["total"] > 0]) or "样本不足"
     }
 

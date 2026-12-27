@@ -606,7 +606,24 @@ function renderConfluenceStage(p) {
         }).join('');
         return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${r.label}</td><td style="${tdStyle}">${totTxt}</td>${cells}</tr>`;
       }).join('');
-      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:6px;">📊 近${cd.hitrate.lookback}日信号分类命中率（直观对比该股适合哪种信号）</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`;
+      let stratHtml = '';
+      if (Array.isArray(cd.hitrate.strategy_rows) && cd.hitrate.strategy_rows.length) {
+        const sHead = `<tr><th style="${thStyle}text-align:left;">周期</th><th style="${thStyle}">冲高卖出成功率</th><th style="${thStyle}">回踩低吸成功率</th></tr>`;
+        const sBody = cd.hitrate.strategy_rows.map(sr => {
+          const sellClr = colorFor(sr.sell_rate || 0, sr.sell_total);
+          const buyClr = colorFor(sr.buy_rate || 0, sr.buy_total);
+          const sellTxt = sr.sell_total > 0 ? `<b style="color:${sellClr};">${sr.sell_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.sell_hits}/${sr.sell_total})</span>` : '<span style="color:#475569;">--</span>';
+          const buyTxt = sr.buy_total > 0 ? `<b style="color:${buyClr};">${sr.buy_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.buy_hits}/${sr.buy_total})</span>` : '<span style="color:#475569;">--</span>';
+          return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${sr.label}</td><td style="${tdStyle}">${sellTxt}</td><td style="${tdStyle}">${buyTxt}</td></tr>`;
+        }).join('');
+        const adviceTxt = cd.hitrate.strategy_advice || '';
+        stratHtml = `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.22);">
+          <div style="color:#fbbf24;font-weight:700;margin-bottom:4px;">💡 策略建议 · 冲高卖出 vs 回踩低吸成功率</div>
+          <div style="color:#e2e8f0;font-size:12px;margin-bottom:6px;line-height:1.5;">${adviceTxt}</div>
+          <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${sHead}</thead><tbody>${sBody}</tbody></table></div>
+        </div>`;
+      }
+      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:6px;">📊 近${cd.hitrate.lookback}日信号分类命中率（直观对比该股适合哪种信号）</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>${stratHtml}`;
     } else if (hrBox) {
       hrBox.remove();
     }
