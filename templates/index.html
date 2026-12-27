@@ -3,8 +3,8 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-<title>A股研判终端 v7.9.4.4</title>
-<link rel="stylesheet" href="/static/style.css?v=7.9.4.4">
+<title>A股研判终端 v7.9.4.5</title>
+<link rel="stylesheet" href="/static/style.css?v=7.9.4.5">
 <style>
   /* 新增：威科夫 × 百分比结构线 核心共振舞台样式（可后续移入 style.css） */
   .confluence-stage {
@@ -69,10 +69,16 @@
   <div class="app-layout">
     <div class="main-col">
       <h1>
-        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.4</small></span>
+        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.5</small></span>
 
       </h1>
       <div class="card">
+        <div class="view-tabs">
+          <button id="tab-single" class="view-tab active" onclick="switchAppView('single')">📊 单只研判</button>
+          <button id="tab-compare" class="view-tab" onclick="switchAppView('compare')">⚖️ 3只同屏对比</button>
+        </div>
+
+        <div id="single-controls">
         <div class="control-grid">
           <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
           <select id="timeframe">
@@ -106,6 +112,17 @@
           <div style="height:5px;background:#0f172a;border-radius:3px;overflow:hidden;">
             <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
           </div>
+        </div>
+        </div><!-- /single-controls -->
+
+        <div id="compare-controls" style="display:none;">
+          <div class="cmp-input-grid">
+            <input id="cmp-sym-1" type="text" inputmode="numeric" placeholder="标的1 (如002119)" value="002119">
+            <input id="cmp-sym-2" type="text" inputmode="numeric" placeholder="标的2 (如600519)" value="600519">
+            <input id="cmp-sym-3" type="text" inputmode="numeric" placeholder="标的3 (如300750)" value="300750">
+            <button id="cmp-btn" onclick="startCompare()">开始3只对比</button>
+          </div>
+          <div class="cmp-hint">复用上方「周期」与「访问密码」设置，并发拉取并自动评选综合最优标的。</div>
         </div>
       </div>
 
@@ -152,6 +169,13 @@
         <summary>📊 其余量化证据卡（道氏 / 波浪 / OBV / 台阶线 / 资金流）</summary>
         <div class="ev-fold-body" id="evidence-area"></div>
       </details>
+
+      <!-- ★ 3只同屏对比结果舞台 -->
+      <section id="compare-stage" class="compare-stage" style="display:none;">
+        <div id="cmp-winner-banner" class="cmp-winner-banner"></div>
+        <div id="cmp-cards-grid" class="cmp-cards-grid"></div>
+        <div id="cmp-table-wrap" class="cmp-table-wrap"></div>
+      </section>
     </div>
 
     <aside class="side-panel">
@@ -195,6 +219,6 @@
     </div>
   </div>
 
-<script src="/static/app.js?v=7.9.4.4"></script>
+<script src="/static/app.js?v=7.9.4.5"></script>
 </body>
 </html>

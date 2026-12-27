@@ -31,8 +31,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.9.4.4"
-CACHE_VER = "v7944"
+APP_VERSION = "7.9.4.5"
+CACHE_VER = "v7945"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -418,6 +418,145 @@ def analyze_stock(req: AnalyzeReq):
         "confluence_data": data["confluence_data"],
         "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
+    }
+
+
+class CompareReq(BaseModel):
+    symbols: List[str]
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    code: str = ""
+
+
+def _calc_compare_score(d: Dict[str, Any]) -> Dict[str, Any]:
+    syn = d.get("syn") or {}
+    leader = d.get("leader") or {}
+    wr = d.get("winrate_info") or {}
+    net_score = int(syn.get("net_score") or 0)
+    penalty = int(syn.get("penalty") or 0)
+    degraded = bool(leader.get("degraded"))
+    tier_code = str(leader.get("tier_code") or "").lower()
+
+    tier_bonus = 0
+    if "leader" in tier_code or "dragon" in tier_code:
+        tier_bonus = 8
+    elif "core" in tier_code or "sub" in tier_code:
+        tier_bonus = 4
+
+    if degraded:
+        tier_bonus -= 10
+
+    wr_bonus = 0.0
+    if wr.get("ok"):
+        rate = wr.get("win_rate")
+        if isinstance(rate, (int, float)):
+            wr_bonus = round((rate - 50.0) * 0.1, 1)
+
+    total = round(net_score + tier_bonus + wr_bonus - penalty * 0.1, 1)
+    return {
+        "compare_score": total,
+        "net_score": net_score,
+        "tier_bonus": tier_bonus,
+        "wr_bonus": wr_bonus,
+        "degraded": degraded,
+    }
+
+
+@app.post("/api/compare")
+def compare_stocks(req: CompareReq):
+    t0 = time.time()
+    if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
+        raise HTTPException(status_code=401, detail="访问密码错误或未填写")
+
+    clean_syms = []
+    for s in (req.symbols or []):
+        ss = str(s).strip()
+        if ss and ss not in clean_syms:
+            clean_syms.append(ss)
+    clean_syms = clean_syms[:3]
+    if len(clean_syms) < 2:
+        raise HTTPException(status_code=400, detail="请至少输入 2 只不同的股票代码进行对比（最多 3 只）")
+
+    futs = {
+        sym: FETCH_POOL.submit(get_wyckoff_data, sym, req.days, req.freq, "", req.mode)
+        for sym in clean_syms
+    }
+
+    items = []
+    errors = []
+    for sym, fut in futs.items():
+        try:
+            d = fut.result(timeout=25)
+            lb = d.get("latest_bar") or {}
+            syn = d.get("syn") or {}
+            leader = d.get("leader") or {}
+            sc = _calc_compare_score(d)
+            items.append({
+                "symbol": d.get("symbol", sym),
+                "display_title": d.get("display_title", sym),
+                "data_source": d.get("data_source", ""),
+                "latest_date": str(lb.get("trade_date", "")),
+                "latest_close": lb.get("close"),
+                "latest_pct": lb.get("pct_chg"),
+                "net_score": sc["net_score"],
+                "gross_score": syn.get("gross_score", 0),
+                "penalty": syn.get("penalty", 0),
+                "compare_score": sc["compare_score"],
+                "bias_label": syn.get("bias_label", ""),
+                "bias_short": str(syn.get("bias_label", "")).split("（")[0],
+                "rr_label": syn.get("rr_label", ""),
+                "confluence_tag": syn.get("confluence_tag", ""),
+                "confluence_note": syn.get("confluence_note", ""),
+                "invalidation": syn.get("invalidation", ""),
+                "inval_price": syn.get("inval_price"),
+                "tier": leader.get("tier", ""),
+                "tier_code": leader.get("tier_code", ""),
+                "degraded": sc["degraded"],
+                "leader_summary": leader.get("summary", ""),
+                "winrate_summary": (d.get("winrate_info") or {}).get("summary", "暂无"),
+                "rs_summary": (d.get("rs_info") or {}).get("summary", "暂无"),
+                "zt_zb_summary": (d.get("zt_zb_stats") or {}).get("summary", "暂无"),
+                "conflicts_count": len(syn.get("conflicts") or []),
+            })
+        except Exception as e:
+            errors.append({"symbol": sym, "error": str(e)[:120]})
+
+    if not items:
+        raise HTTPException(status_code=502, detail=f"所有对比标的获取失败: {errors}")
+
+    items.sort(key=lambda x: (x["compare_score"], x["net_score"], not x["degraded"]), reverse=True)
+    for idx, it in enumerate(items):
+        it["rank"] = idx + 1
+        it["is_winner"] = (idx == 0)
+
+    winner = items[0]
+    runner_up = items[1] if len(items) > 1 else None
+    diff_score = round(winner["compare_score"] - runner_up["compare_score"], 1) if runner_up else 0.0
+    reason_parts = [f"净证据分 {winner['net_score']:+d}"]
+    if winner["tier"]:
+        reason_parts.append(f"身份 {winner['tier']}")
+    if winner["confluence_tag"]:
+        reason_parts.append(f"共振 {winner['confluence_tag']}")
+    if winner["degraded"]:
+        reason_parts.append("注意已触发降级熔断")
+    else:
+        reason_parts.append("未触发熔断")
+
+    return {
+        "freq": req.freq,
+        "days": req.days,
+        "mode": req.mode,
+        "elapsed_sec": round(time.time() - t0, 2),
+        "winner": {
+            "symbol": winner["symbol"],
+            "display_title": winner["display_title"],
+            "compare_score": winner["compare_score"],
+            "diff_from_second": diff_score,
+            "reason": " ｜ ".join(reason_parts),
+        },
+        "items": items,
+        "errors": errors,
     }
 
 

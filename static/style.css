@@ -163,3 +163,60 @@
   details.ev-fold summary::after { content: "展开 ▾"; font-size: 0.72rem; color: #94a3b8; font-weight: normal; }
   details.ev-fold[open] summary::after { content: "收起 ▴"; }
   details.ev-fold .ev-fold-body { padding: 8px 8px 2px; }
+
+  /* 视图切换 & 3只同屏对比版面 */
+  .view-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .view-tab {
+    flex: 1; min-height: 32px; padding: 4px 10px; border-radius: 7px;
+    border: 1px solid #334155; background: #0f172a; color: #94a3b8;
+    font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: all 0.2s;
+  }
+  .view-tab.active {
+    background: linear-gradient(135deg, #0284c7, #0369a1);
+    color: #f8fafc; border-color: #38bdf8;
+  }
+  .cmp-input-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 6px; align-items: center;
+  }
+  .cmp-hint { font-size: 0.72rem; color: #64748b; margin-top: 6px; }
+  .compare-stage { margin: 10px 0; display: flex; flex-direction: column; gap: 10px; }
+  .cmp-winner-banner {
+    padding: 12px 14px; border-radius: 10px;
+    background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(15,23,42,0.92));
+    border: 1px solid rgba(52,211,153,0.55);
+    border-left: 4px solid #34d399;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+  }
+  .cmp-winner-title { font-size: 0.96rem; font-weight: 700; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .cmp-winner-badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(250,204,21,0.16); color: #facc15; border: 1px solid rgba(250,204,21,0.45); }
+  .cmp-winner-reason { margin-top: 4px; font-size: 0.78rem; color: #cbd5e1; line-height: 1.45; }
+  .cmp-cards-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .cmp-card {
+    background: #0f172a; border: 1px solid #283548; border-radius: 10px; padding: 10px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .cmp-card.winner {
+    border-color: #34d399;
+    background: linear-gradient(160deg, rgba(16,185,129,0.08), #0f172a 55%);
+    box-shadow: 0 0 0 1px rgba(52,211,153,0.25);
+  }
+  .cmp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+  .cmp-rank { font-size: 0.7rem; padding: 1px 6px; border-radius: 999px; background: #1e293b; color: #94a3b8; font-weight: 700; }
+  .cmp-rank.top { background: rgba(250,204,21,0.18); color: #facc15; border: 1px solid rgba(250,204,21,0.45); }
+  .cmp-price { font-size: 0.92rem; font-weight: 700; color: #f8fafc; }
+  .cmp-kv { display: flex; justify-content: space-between; font-size: 0.74rem; color: #cbd5e1; border-bottom: 1px dashed #1e293b; padding-bottom: 3px; gap: 6px; }
+  .cmp-kv span:first-child { color: #64748b; flex-shrink: 0; }
+  .cmp-kv span:last-child { text-align: right; }
+  .cmp-deep-btn {
+    margin-top: 4px; min-height: 28px; border-radius: 6px; border: 1px solid #334155;
+    background: #1e293b; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;
+  }
+  .cmp-deep-btn:hover { border-color: #38bdf8; color: #38bdf8; }
+  .cmp-table-wrap { overflow-x: auto; background: #0f172a; border: 1px solid #283548; border-radius: 8px; }
+  .cmp-table { width: 100%; border-collapse: collapse; font-size: 0.75rem; color: #cbd5e1; }
+  .cmp-table th, .cmp-table td { padding: 6px 8px; border-bottom: 1px solid #1e293b; text-align: left; }
+  .cmp-table th { background: #162032; color: #94a3b8; font-weight: 600; }
+  .cmp-table td.best { color: #34d399; font-weight: 700; }
+  @media (max-width: 780px) {
+    .cmp-input-grid, .cmp-cards-grid { grid-template-columns: 1fr; }
+  }

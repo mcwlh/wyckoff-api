@@ -1130,3 +1130,122 @@ async function sendFollowup() {
     setChat(true);
   }
 }
+
+let currentAppView = 'single';
+
+function switchAppView(view) {
+  currentAppView = view === 'compare' ? 'compare' : 'single';
+  const isCmp = currentAppView === 'compare';
+  document.getElementById('tab-single').classList.toggle('active', !isCmp);
+  document.getElementById('tab-compare').classList.toggle('active', isCmp);
+  document.getElementById('single-controls').style.display = isCmp ? 'none' : '';
+  document.getElementById('compare-controls').style.display = isCmp ? '' : 'none';
+  document.getElementById('status-wrap').style.display = isCmp ? 'none' : '';
+  document.getElementById('confluence-stage').style.display = isCmp ? 'none' : (document.getElementById('conf-wyckoff-body').dataset.hasData ? 'block' : 'none');
+  document.getElementById('chat-stream').style.display = isCmp ? 'none' : '';
+  document.getElementById('ev-fold').style.display = isCmp ? 'none' : (document.getElementById('evidence-area').innerHTML ? 'block' : 'none');
+  document.getElementById('chat-bar').style.display = isCmp ? 'none' : '';
+  document.getElementById('compare-stage').style.display = isCmp ? 'flex' : 'none';
+}
+
+function jumpToDeepAnalyze(sym) {
+  document.getElementById('symbol').value = sym;
+  switchAppView('single');
+  startAnalysis();
+}
+
+async function startCompare() {
+  const syms = [
+    document.getElementById('cmp-sym-1').value.trim(),
+    document.getElementById('cmp-sym-2').value.trim(),
+    document.getElementById('cmp-sym-3').value.trim(),
+  ].filter(Boolean);
+  if (syms.length < 2) {
+    alert('请至少填写 2 只股票代码进行对比');
+    return;
+  }
+  const tf = (document.getElementById('timeframe').value || 'd:120').split(':');
+  const freq = tf[0] || 'd';
+  const days = Number(tf[1] || 120);
+  const mode = (document.getElementById('mode') && document.getElementById('mode').value) || 'emotion';
+  const code = (document.getElementById('code') && document.getElementById('code').value.trim()) || '';
+
+  const btn = document.getElementById('cmp-btn');
+  const banner = document.getElementById('cmp-winner-banner');
+  const grid = document.getElementById('cmp-cards-grid');
+  const tbl = document.getElementById('cmp-table-wrap');
+  btn.disabled = true;
+  btn.innerText = '对比计算中...';
+  banner.innerHTML = `<div class="cmp-winner-title">⏳ 正在并发拉取 ${syms.join(' / ')} 行情与量化结构...</div>`;
+  grid.innerHTML = '';
+  tbl.innerHTML = '';
+  document.getElementById('compare-stage').style.display = 'flex';
+
+  try {
+    const resp = await fetch('/api/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbols: syms, days, freq, mode, code })
+    });
+    const d = await resp.json();
+    if (!resp.ok) throw new Error(d.detail || '对比失败');
+    renderCompareResult(d);
+  } catch (e) {
+    banner.innerHTML = `<div class="cmp-winner-title" style="color:#fca5a5;">❌ 对比失败：${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerText = '开始3只对比';
+  }
+}
+
+function renderCompareResult(d) {
+  const w = d.winner;
+  const items = d.items || [];
+  document.getElementById('cmp-winner-banner').innerHTML = `
+    <div class="cmp-winner-title">
+      <span>🏆 综合最优：${w.display_title}</span>
+      <span class="cmp-winner-badge">对比总分 ${w.compare_score} · 领先第2名 +${w.diff_from_second} · ${d.elapsed_sec}s</span>
+    </div>
+    <div class="cmp-winner-reason">优选依据：${w.reason}</div>
+  `;
+
+  document.getElementById('cmp-cards-grid').innerHTML = items.map(it => {
+    const pctNum = Number(it.latest_pct || 0);
+    const pctColor = pctNum > 0 ? '#f87171' : (pctNum < 0 ? '#34d399' : '#94a3b8');
+    return `
+      <div class="cmp-card ${it.is_winner ? 'winner' : ''}">
+        <div class="cmp-card-head">
+          <div>
+            <div style="font-size:0.86rem;font-weight:700;color:#f8fafc;">${it.display_title}</div>
+            <div class="cmp-price">${it.latest_close ?? '-'} <span style="font-size:0.74rem;color:${pctColor};">${pctNum >= 0 ? '+' : ''}${it.latest_pct ?? 0}%</span></div>
+          </div>
+          <span class="cmp-rank ${it.is_winner ? 'top' : ''}">${it.is_winner ? '🥇 #1 最优' : '#' + it.rank}</span>
+        </div>
+        <div class="cmp-kv"><span>对比总分</span><span style="font-weight:700;color:${it.is_winner ? '#34d399' : '#e2e8f0'};">${it.compare_score}</span></div>
+        <div class="cmp-kv"><span>净证据分</span><span>${it.net_score >= 0 ? '+' : ''}${it.net_score} (惩罚-${it.penalty})</span></div>
+        <div class="cmp-kv"><span>龙头层级</span><span>${it.tier || '-'}${it.degraded ? ' 🛑降级' : ''}</span></div>
+        <div class="cmp-kv"><span>倾向/盈亏</span><span>${it.bias_short || '-'}</span></div>
+        <div class="cmp-kv"><span>威科夫共振</span><span>${it.confluence_tag || '-'}</span></div>
+        <div class="cmp-kv"><span>失效止损</span><span>${it.invalidation || '-'}</span></div>
+        <button class="cmp-deep-btn" onclick="jumpToDeepAnalyze('${it.symbol}')">🔍 深度研判此股</button>
+      </div>
+    `;
+  }).join('');
+
+  const heads = items.map(it => `<th>${it.is_winner ? '🏆 ' : ''}${it.symbol}</th>`).join('');
+  const row = (label, fn) => `<tr><td style="color:#94a3b8;">${label}</td>${items.map(it => `<td class="${it.is_winner ? 'best' : ''}">${fn(it)}</td>`).join('')}</tr>`;
+  document.getElementById('cmp-table-wrap').innerHTML = `
+    <table class="cmp-table">
+      <thead><tr><th>对比维度</th>${heads}</tr></thead>
+      <tbody>
+        ${row('对比总分', it => it.compare_score)}
+        ${row('净证据分', it => (it.net_score >= 0 ? '+' : '') + it.net_score)}
+        ${row('龙头身份', it => it.tier || '-')}
+        ${row('盈亏比', it => it.rr_label || '-')}
+        ${row('60日胜率', it => it.winrate_summary || '-')}
+        ${row('相对强度', it => it.rs_summary || '-')}
+        ${row('冲突项数', it => it.conflicts_count)}
+      </tbody>
+    </table>
+  `;
+}
