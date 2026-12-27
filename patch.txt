@@ -1,6 +1,0 @@
-<<<FILE: main.py>>>
-<<<<<<< SEARCH
-from fastapi import FastAPI, HTTPException
-=======
-from fastapi import FastAPI, HTTPException  # auto-patch ok
->>>>>>> REPLACE
