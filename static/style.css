@@ -330,6 +330,24 @@
     background: rgba(30, 58, 138, 0.35);
     color: #cbd5e1; border: 1px solid rgba(56, 189, 248, 0.35);
   }
+  /* ★ 顶部核心指标胶囊（牛熊线/决策线/评分/量比/MA20/净分/龙头）：与箱体行统一小字体紧凑风格 */
+  .compact-pill-row {
+    gap: 4px !important;
+    margin: 4px 0 !important;
+    padding: 0 !important;
+  }
+  .compact-pill-row > *,
+  .compact-pill-row .badge,
+  .compact-pill-row .pill,
+  .compact-pill-row .tag,
+  .compact-pill-row span {
+    font-size: 0.68rem !important;
+    font-weight: 600 !important;
+    padding: 2px 7px !important;
+    line-height: 1.2 !important;
+    gap: 3px !important;
+  }
+
   /* ★ 四期箱体胶囊：小字体保留完整信息 */
   .box-badge-row {
     gap: 4px !important;

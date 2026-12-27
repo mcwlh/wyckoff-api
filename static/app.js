@@ -581,6 +581,16 @@ function cleanAndFlattenLayout() {
   });
   // 2. 隐藏与顶部重叠的旧子卡，保留下方更好用的「关键台阶线位 × 威科夫事件共振」
   const dupTitles = ['威科夫×台阶共振', '威科夫区间事件链'];
+  // 2.5 让顶部「牛熊线 / 决策线 / 评分 / 量比 / MA20 / 净证据分 / 龙头」胶囊行统一为小字体紧凑风格
+  document.querySelectorAll('div, section').forEach(el => {
+    if (el.id === 'box-badge-row' || el.id === 'confluence-stage') return;
+    if (el.children.length >= 4 && el.children.length <= 12) {
+      const txt = el.textContent || '';
+      if (txt.includes('牛熊线') && txt.includes('决策线') && txt.includes('净证据分')) {
+        el.classList.add('compact-pill-row');
+      }
+    }
+  });
   // 3. 隐藏顶部 #confluence-stage 里重复的「百分比能级标尺」整列
   const pctBody = document.getElementById('conf-pct-body');
   if (pctBody && pctBody.parentElement) {
