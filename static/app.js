@@ -585,11 +585,28 @@ function renderConfluenceStage(p) {
         hrBox.style.cssText = 'margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.22);font-size:12px;line-height:1.6;';
         stage.appendChild(hrBox);
       }
-      const pills = cd.hitrate.rows.map(r => {
-        const clr = r.total === 0 ? '#64748b' : (r.rate >= 60 ? '#34d399' : (r.rate >= 45 ? '#fbbf24' : '#f87171'));
-        return `<span title="${r.detail}" style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:6px;background:rgba(30,41,59,0.85);color:${clr};font-weight:600;">${r.label}: ${r.total > 0 ? r.rate.toFixed(1) + '%' : '--'} (${r.hits}/${r.total})</span>`;
+      const sigTypes = Array.isArray(cd.hitrate.signal_types)
+        ? cd.hitrate.signal_types
+        : ['假跌破探底', '放量突破', '冲高回落', '放量破位', '缩量回踩'];
+      const colorFor = (rate, total) => {
+        if (!total) return '#64748b';
+        return rate >= 60 ? '#34d399' : (rate >= 45 ? '#fbbf24' : '#f87171');
+      };
+      const thStyle = 'padding:4px 6px;border-bottom:1px solid rgba(148,163,184,0.2);color:#94a3b8;font-weight:600;text-align:center;white-space:nowrap;';
+      const tdStyle = 'padding:4px 6px;border-bottom:1px solid rgba(148,163,184,0.1);text-align:center;white-space:nowrap;';
+      const thead = `<tr><th style="${thStyle}text-align:left;">周期</th><th style="${thStyle}">总计</th>${sigTypes.map(t => `<th style="${thStyle}">${t}</th>`).join('')}</tr>`;
+      const tbody = cd.hitrate.rows.map(r => {
+        const totClr = colorFor(r.rate, r.total);
+        const totTxt = r.total > 0 ? `<b style="color:${totClr};">${r.rate.toFixed(1)}%</b> <span style="color:#64748b;">(${r.hits}/${r.total})</span>` : '<span style="color:#64748b;">--</span>';
+        const cells = sigTypes.map(st => {
+          const item = (r.by_type && r.by_type[st]) ? r.by_type[st] : { hits: 0, total: 0, rate: null };
+          if (!item.total) return `<td style="${tdStyle}color:#475569;">--</td>`;
+          const c = colorFor(item.rate, item.total);
+          return `<td style="${tdStyle}"><span style="color:${c};font-weight:600;">${item.rate.toFixed(0)}%</span> <span style="color:#64748b;">(${item.hits}/${item.total})</span></td>`;
+        }).join('');
+        return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${r.label}</td><td style="${tdStyle}">${totTxt}</td>${cells}</tr>`;
       }).join('');
-      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:4px;">📊 近${cd.hitrate.lookback}日信号命中率（悬停看各信号明细）</div><div>${pills}</div>`;
+      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:6px;">📊 近${cd.hitrate.lookback}日信号分类命中率（直观对比该股适合哪种信号）</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`;
     } else if (hrBox) {
       hrBox.remove();
     }

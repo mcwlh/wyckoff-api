@@ -1140,11 +1140,12 @@ def compute_multi_horizon_hitrate(
         if sig is not None:
             signals.append((i, sig[0], sig[1], c))
 
+    signal_types = ["假跌破探底", "放量突破", "冲高回落", "放量破位", "缩量回踩"]
     rows = []
     for hz in horizons:
         total = 0
         hits = 0
-        by_type: Dict[str, List[int]] = {}
+        by_type: Dict[str, List[int]] = {st: [0, 0] for st in signal_types}
         for idx, name_cn, direction, entry_c in signals:
             if idx + hz >= n or entry_c <= 0:
                 continue
@@ -1168,12 +1169,21 @@ def compute_multi_horizon_hitrate(
 
         rate = round(hits / total * 100.0, 1) if total > 0 else 0.0
         detail_parts = [f"{k} {v[0]}/{v[1]}({round(v[0]/v[1]*100)}%)" for k, v in by_type.items() if v[1] > 0]
+        by_type_dict = {}
+        for st in signal_types:
+            h_cnt, t_cnt = by_type[st]
+            by_type_dict[st] = {
+                "hits": h_cnt,
+                "total": t_cnt,
+                "rate": round(h_cnt / t_cnt * 100.0, 1) if t_cnt > 0 else None
+            }
         rows.append({
             "horizon": hz,
             "label": f"{hz}日",
             "hits": hits,
             "total": total,
             "rate": rate,
+            "by_type": by_type_dict,
             "detail": " · ".join(detail_parts) if detail_parts else "无完整样本"
         })
 
@@ -1181,6 +1191,7 @@ def compute_multi_horizon_hitrate(
         "ok": True,
         "lookback": lookback,
         "horizons": horizons,
+        "signal_types": signal_types,
         "signal_count": len(signals),
         "rows": rows,
         "summary": " ｜ ".join([f"{r['label']}:{r['rate']:.1f}%({r['hits']}/{r['total']})" for r in rows if r["total"] > 0]) or "样本不足"
