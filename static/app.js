@@ -581,13 +581,16 @@ function cleanAndFlattenLayout() {
   });
   // 2. 隐藏与顶部重叠的旧子卡，保留下方更好用的「关键台阶线位 × 威科夫事件共振」
   const dupTitles = ['威科夫×台阶共振', '威科夫区间事件链'];
-  // 2.5 让顶部「牛熊线 / 决策线 / 评分 / 量比 / MA20 / 净证据分 / 龙头」胶囊行统一为小字体紧凑风格
+  // 2.5 让顶部「牛熊线 / 决策线 / 评分 / 量比 / MA20 / 净证据分 / 龙头」胶囊行统一为小字体紧凑风格，并去掉名前图标
   document.querySelectorAll('div, section').forEach(el => {
     if (el.id === 'box-badge-row' || el.id === 'confluence-stage') return;
     if (el.children.length >= 4 && el.children.length <= 12) {
       const txt = el.textContent || '';
       if (txt.includes('牛熊线') && txt.includes('决策线') && txt.includes('净证据分')) {
         el.classList.add('compact-pill-row');
+        Array.from(el.children).forEach(child => {
+          child.innerHTML = child.innerHTML.replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '');
+        });
       }
     }
   });
@@ -849,25 +852,25 @@ function renderBoxBreakoutPills(bb) {
   const pills = [];
   const mainCls = bb.vol_price_ok && (bb.tag || '').includes('破') ? 'hot'
     : ((bb.tag || '').includes('破') || (bb.tag || '').includes('临近') ? 'warn' : 'cool');
-  pills.push(`<span class="box-pill ${mainCls}">${bb.tag || '-'}</span>`);
+  const cleanTag = (bb.tag || '-').replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '');
+  pills.push(`<span class="box-pill ${mainCls}">${cleanTag}</span>`);
 
   (bb.boxes || []).forEach(b => {
     const shortName = (b.name || '').replace('箱体', '');
     if (!b.ok) {
-      pills.push(`<span class="box-pill cool">📦 ${shortName}(${b.window}):样本不足</span>`);
+      pills.push(`<span class="box-pill cool">${shortName}(${b.window}):样本不足</span>`);
       return;
     }
     const cls = b.broken ? (bb.vol_price_ok ? 'hot' : 'warn') : (b.dist_high_pct >= -3.0 ? 'warn' : 'cool');
-    const icon = b.broken ? '🚀' : (b.dist_high_pct >= -3.0 ? '🔥' : '📦');
     const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
     const hm = b.high_pct_match;
     const resTxt = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
       ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
-    pills.push(`<span class="box-pill ${cls}">${icon} ${shortName}(${b.window}):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
+    pills.push(`<span class="box-pill ${cls}">${shortName}(${b.window}):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
   });
 
   const vpCls = bb.vol_price_ok ? 'hot' : 'cool';
-  pills.push(`<span class="box-pill ${vpCls}">📊 量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·量比${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '线上' : '线下'}</span>`);
+  pills.push(`<span class="box-pill ${vpCls}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·量比${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '线上' : '线下'}</span>`);
 
   row.innerHTML = pills.join('');
 }
