@@ -849,9 +849,10 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
 function renderBoxBreakoutPills(bb) {
   const row = document.getElementById('box-badge-row');
   if (!row) return;
-  const conf = document.getElementById('confluence-stage');
-  if (conf && conf.parentNode && row.nextElementSibling !== conf) {
-    conf.parentNode.insertBefore(row, conf);
+  // 直接把四期箱体胶囊并入上面「牛熊线 / ... / 卡位/主升龙头」那一栏后面
+  const topRow = document.querySelector('.compact-pill-row');
+  if (topRow) {
+    topRow.querySelectorAll('.box-pill-merged').forEach(n => n.remove());
   }
   if (!bb || !bb.ok) {
     row.style.display = 'flex';
@@ -886,6 +887,13 @@ function renderBoxBreakoutPills(bb) {
   pills.push(`<span class="box-pill ${vpCls}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '↑' : '↓'}</span>`);
 
   row.innerHTML = pills.join('');
+  if (topRow) {
+    row.querySelectorAll('.box-pill').forEach(p => {
+      p.classList.add('box-pill-merged');
+      topRow.appendChild(p);
+    });
+    row.style.display = 'none';
+  }
 }
 
 function loadSnapshotFromSelect() {
