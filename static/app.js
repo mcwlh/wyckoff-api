@@ -796,7 +796,11 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
 function renderBoxBreakoutPills(bb) {
   const row = document.getElementById('box-badge-row');
   if (!row) return;
-  if (!bb || !bb.ok) { row.style.display = 'none'; row.innerHTML = ''; return; }
+  if (!bb || !bb.ok) {
+    row.style.display = 'flex';
+    row.innerHTML = '<span class="box-pill cool">📦 四期箱体：当前数据暂无箱体字段（请点「开始研判」重新拉取）</span>';
+    return;
+  }
   row.style.display = 'flex';
 
   const pills = [];
