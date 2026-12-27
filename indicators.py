@@ -16,6 +16,11 @@ PCT_LEVEL_SPECS = [
 ]
 
 
+def _short_pct_label(label: str) -> str:
+    """提取简洁台阶标签，例如 '+16%(16％台阶)' -> '+16%'"""
+    return label.split("(")[0].strip() if "(" in label else label
+
+
 def find_zigzag_pivots(df: pd.DataFrame, zigzag_pct: float) -> List[Dict[str, Any]]:
     highs = df["high"].values
     lows = df["low"].values
@@ -61,7 +66,7 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
     n = len(sub)
     if n < 15:
         return {
-            "score": 0, "phase": "样本不足", "tr_low": 0.0, "tr_high": 0.0,
+            "score": 0, "phase": "样本不足", "tr_low": 0.0, "tr_high": 0.0, "tr_mid": 0.0,
             "events": [], "latest_status": "K线样本不足，暂无法构建区间事件链",
             "prompt_block": "【威科夫事件链】样本不足"
         }
@@ -89,42 +94,69 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
 
         if l < tr_low * 0.995 and c >= tr_low * 0.998 and (lo_sh >= 1.5 or c > o):
             if has_follow and np.all(after_closes >= tr_low * 0.995):
-                conf, ev_score = "已确认(后续未破低点)", 18
+                conf, ev_score, conf_state = "已确认(后续未破低点)", 18, "confirmed"
             elif has_follow and np.any(after_closes < l):
-                conf, ev_score = "失效(后续再破震仓低)", -15
+                conf, ev_score, conf_state = "失效(后续再破震仓低)", -15, "failed"
             else:
-                conf, ev_score = "待确认(观察后续2日是否守住下沿)", 6
-            events.append({"date": d, "type": "Spring(震仓)", "detail": f"探低{l:.2f}收回{c:.2f}(下影{lo_sh:.1f}%, 量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+                conf, ev_score, conf_state = "待确认(观察后续2日是否守住下沿)", 6, "pending"
+            events.append({
+                "date": d, "type": "Spring(震仓)", "code": "Spring",
+                "trigger_price": round(l, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "detail": f"探低{l:.2f}收回{c:.2f}(下影{lo_sh:.1f}%, 量比{vr:.2f})",
+                "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
+            })
 
         elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
             if has_follow and np.all(after_closes >= tr_high * 0.99):
-                conf, ev_score = "已确认(回踩不破上沿)", 22
+                conf, ev_score, conf_state = "已确认(回踩不破上沿)", 22, "confirmed"
             elif has_follow and after_closes[-1] < tr_high * 0.985:
-                conf, ev_score = "假突破(后续跌回区间内)", -16
+                conf, ev_score, conf_state = "假突破(后续跌回区间内)", -16, "failed"
             else:
-                conf, ev_score = "待确认(看是否站稳上沿)", 10
-            events.append({"date": d, "type": "SOS(强势突破)", "detail": f"放量+{pct:.1f}%收{c:.2f}(量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+                conf, ev_score, conf_state = "待确认(看是否站稳上沿)", 10, "pending"
+            events.append({
+                "date": d, "type": "SOS(强势突破)", "code": "SOS",
+                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "detail": f"放量+{pct:.1f}%收{c:.2f}(量比{vr:.2f})",
+                "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
+            })
 
         elif h > tr_high * 1.002 and c < tr_high and (up_sh >= 1.8 or c < o) and vr >= 1.1:
             if has_follow and after_closes[-1] < tr_high * 0.97:
-                conf, ev_score = "已确认(后续连续回落)", -20
+                conf, ev_score, conf_state = "已确认(后续连续回落)", -20, "confirmed"
             elif has_follow and after_closes[-1] > h:
-                conf, ev_score = "失效(被强力反包创新高)", 12
+                conf, ev_score, conf_state = "失效(被强力反包创新高)", 12, "failed"
             else:
-                conf, ev_score = "待确认(警惕次日低走)", -10
-            events.append({"date": d, "type": "UT(上冲回落)", "detail": f"冲高{h:.2f}回落{c:.2f}(上影{up_sh:.1f}%, 量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+                conf, ev_score, conf_state = "待确认(警惕次日低走)", -10, "pending"
+            events.append({
+                "date": d, "type": "UT(上冲回落)", "code": "UT",
+                "trigger_price": round(h, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "detail": f"冲高{h:.2f}回落{c:.2f}(上影{up_sh:.1f}%, 量比{vr:.2f})",
+                "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
+            })
 
         elif c < tr_low * 0.99 and pct <= -2.0 and vr >= 1.15:
             if has_follow and np.all(after_closes <= tr_low * 1.005):
-                conf, ev_score = "已确认(反抽无力)", -22
+                conf, ev_score, conf_state = "已确认(反抽无力)", -22, "confirmed"
             elif has_follow and after_closes[-1] > tr_low * 1.01:
-                conf, ev_score = "修复(快速拉回区间)", 8
+                conf, ev_score, conf_state = "修复(快速拉回区间)", 8, "failed"
             else:
-                conf, ev_score = "待确认(观察反抽能否收复)", -12
-            events.append({"date": d, "type": "SOW(弱势破位)", "detail": f"放量{pct:.1f}%收{c:.2f}(量比{vr:.2f})", "confirm": conf, "score": ev_score, "idx": i})
+                conf, ev_score, conf_state = "待确认(观察反抽能否收复)", -12, "pending"
+            events.append({
+                "date": d, "type": "SOW(弱势破位)", "code": "SOW",
+                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "detail": f"放量{pct:.1f}%收{c:.2f}(量比{vr:.2f})",
+                "confirm": conf, "conf_state": conf_state, "score": ev_score, "idx": i
+            })
 
         elif i >= n - 12 and l <= tr_mid and c >= tr_low and vr <= 0.78 and pct > -1.0:
-            events.append({"date": d, "type": "ST/LPS(缩量测试)", "detail": f"缩量回踩{c:.2f}(量比{vr:.2f})", "confirm": "良性洗盘信号" if c >= o else "观察放量阳线", "score": 8, "idx": i})
+            events.append({
+                "date": d, "type": "ST/LPS(缩量测试)", "code": "ST",
+                "trigger_price": round(c, 2), "close_price": round(c, 2), "vol_ratio": round(vr, 2),
+                "detail": f"缩量回踩{c:.2f}(量比{vr:.2f})",
+                "confirm": "良性洗盘信号" if c >= o else "观察放量阳线",
+                "conf_state": "confirmed" if c >= o else "pending",
+                "score": 8, "idx": i
+            })
 
     chain = events[-4:]
     raw_score = sum(e["score"] for e in chain)
@@ -150,7 +182,9 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
 
 
 def _extract_event_price(ev: Dict[str, Any], fallback_close: float) -> float:
-    """从威科夫事件 detail 中提取关键触发价（Spring取探低/UT取冲高/SOS与SOW取收盘）"""
+    """优先读取结构化 trigger_price，兜底才使用正则"""
+    if "trigger_price" in ev and ev["trigger_price"]:
+        return float(ev["trigger_price"])
     detail = ev.get("detail", "")
     ev_type = ev.get("type", "")
     if "Spring" in ev_type:
@@ -168,71 +202,156 @@ def _extract_event_price(ev: Dict[str, Any], fallback_close: float) -> float:
 
 
 def analyze_wyckoff_pct_confluence(wyckoff: Dict[str, Any], pct_info: Dict[str, Any], cur_close: float) -> Dict[str, Any]:
-    """逐个将威科夫事件与波谷台阶线配对，计算卡位偏差与共振结果"""
+    """
+    升级版：威科夫事件链 × 波谷台阶线 深度共振引擎
+    1. TR上下沿与台阶线对齐检测 (tr_alignment)
+    2. 逐事件结构化卡位配对 + 时效加权评分（避免单一杂波覆盖关键信号）
+    3. 自动构建联合坐标阶梯 (ladder_view)，供前端直接渲染
+    """
     events = wyckoff.get("events", [])
     levels = pct_info.get("levels", [])
     ns_p = float(pct_info["nearest_support"]["price"])
     nr_p = float(pct_info["nearest_resistance"]["price"])
+    tr_low = float(wyckoff.get("tr_low", 0.0))
+    tr_high = float(wyckoff.get("tr_high", 0.0))
 
-    if not events or not levels or cur_close <= 0:
+    if not levels or cur_close <= 0:
         return {
             "score": 0,
-            "tag": "中性/无事件共振",
-            "anchor_note": f"台阶支撑 {ns_p:.2f} / 压力 {nr_p:.2f}（近期无极端威科夫事件）",
-            "pairs": []
+            "tag": "中性/样本不足",
+            "pattern": "数据不足",
+            "tr_alignment": "暂无TR与台阶对齐数据",
+            "anchor_note": f"台阶支撑 {ns_p:.2f} / 压力 {nr_p:.2f}",
+            "pairs": [],
+            "ladder_view": []
         }
 
+    def _match_lv(price: float) -> Dict[str, Any]:
+        lv = min(levels, key=lambda x: abs(price - x["price"]))
+        diff_pct = round((price - lv["price"]) / max(0.01, lv["price"]) * 100.0, 2)
+        return {"label": _short_pct_label(lv["label"]), "full_label": lv["label"], "price": float(lv["price"]), "diff_pct": diff_pct}
+
+    tr_notes = []
+    if tr_low > 0:
+        ml = _match_lv(tr_low)
+        if abs(ml["diff_pct"]) <= 3.0:
+            tr_notes.append(f"TR下沿({tr_low:.2f})贴合 {ml['label']}台阶({ml['price']:.2f}, {ml['diff_pct']:+.2f}%)")
+    if tr_high > 0:
+        mh = _match_lv(tr_high)
+        if abs(mh["diff_pct"]) <= 3.0:
+            tr_notes.append(f"TR上沿({tr_high:.2f})贴合 {mh['label']}台阶({mh['price']:.2f}, {mh['diff_pct']:+.2f}%)")
+    tr_alignment = " ｜ ".join(tr_notes) if tr_notes else f"TR[{tr_low:.2f}~{tr_high:.2f}]跨台阶运行"
+
     pairs = []
-    for ev in events:
+    weighted_score = 0.0
+    total_events = len(events)
+    lv_events_map: Dict[float, List[str]] = {}
+
+    for idx, ev in enumerate(events):
         ev_type = ev.get("type", "")
+        ev_code = ev.get("code", ev_type.split("(")[0])
         ev_date = ev.get("date", "")
         ev_price = _extract_event_price(ev, cur_close)
+        conf_state = ev.get("conf_state", "pending")
 
         nearest_lv = min(levels, key=lambda lv: abs(ev_price - lv["price"]))
         lv_price = float(nearest_lv["price"])
         lv_label = nearest_lv["label"]
+        lv_short = _short_pct_label(lv_label)
         diff_pct = round((ev_price - lv_price) / max(0.01, lv_price) * 100.0, 2)
         abs_diff = abs(diff_pct)
 
         if abs_diff <= 1.5:
-            match_tag = "精准卡位"
+            match_tag, match_level = "精准卡位", "exact"
         elif abs_diff <= 4.5:
-            match_tag = "有效突破/回踩"
+            match_tag, match_level = "有效突破/回踩", "valid"
         else:
-            match_tag = "偏离台阶"
+            match_tag, match_level = "偏离台阶", "far"
 
-        badge = f"卡位 {lv_label} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+        recency_w = 0.5 + 0.5 * ((idx + 1) / max(1, total_events))
+        conf_w = 1.0 if conf_state == "confirmed" else (0.55 if conf_state == "pending" else -0.35)
+
+        ev_conf_score = 0.0
+        if ("Spring" in ev_type or "ST/LPS" in ev_type) and abs_diff <= 4.5:
+            ev_conf_score = (10 if match_level == "exact" else 6) * recency_w * conf_w
+        elif "SOS" in ev_type and -1.5 <= diff_pct <= 5.0:
+            ev_conf_score = (12 if match_level == "exact" else 8) * recency_w * conf_w
+        elif "UT" in ev_type and abs_diff <= 4.5:
+            ev_conf_score = (-12 if match_level == "exact" else -8) * recency_w * conf_w
+        elif "SOW" in ev_type and diff_pct < 0:
+            ev_conf_score = (-12 if abs_diff <= 4.5 else -7) * recency_w * conf_w
+        weighted_score += ev_conf_score
+
+        badge = f"卡位 {lv_short} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+        lv_events_map.setdefault(lv_price, []).append(f"{ev_date[5:]} {ev_code}({diff_pct:+.1f}%)")
+
         pairs.append({
-            "date": ev_date,
-            "type": ev_type,
-            "ev_price": ev_price,
-            "lv_label": lv_label,
-            "lv_price": lv_price,
-            "diff_pct": diff_pct,
-            "match_tag": match_tag,
-            "badge": badge,
-            "summary": f"{ev_date} {ev_type}({ev_price:.2f}) ↔ {lv_label} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+            "date": ev_date, "type": ev_type, "code": ev_code,
+            "ev_price": ev_price, "lv_label": lv_label, "lv_short": lv_short,
+            "lv_price": lv_price, "diff_pct": diff_pct,
+            "match_tag": match_tag, "match_level": match_level,
+            "conf_state": conf_state, "badge": badge,
+            "summary": f"{ev_date} {ev_code}({ev_price:.2f}) ↔ {lv_short}({lv_price:.2f}, {diff_pct:+.2f}%·{match_tag})"
         })
 
-    latest = pairs[-1]
-    ev_type = latest["type"]
-    if ("Spring" in ev_type or "ST/LPS" in ev_type) and abs(latest["diff_pct"]) <= 4.5:
-        score, tag = 10, f"🟢 台阶支撑+威科夫吸筹共振({latest['match_tag']})"
-    elif "SOS" in ev_type and -1.5 <= latest["diff_pct"] <= 5.0:
-        score, tag = 12, f"🔥 台阶突破+威科夫SOS共振({latest['match_tag']})"
-    elif "UT" in ev_type and abs(latest["diff_pct"]) <= 4.5:
-        score, tag = -12, f"🔴 台阶压力+威科夫UT共振({latest['match_tag']})"
-    elif "SOW" in ev_type and latest["diff_pct"] < 0:
-        score, tag = -12, f"❌ 台阶破位+威科夫SOW共振({latest['match_tag']})"
+    codes = [p["code"] for p in pairs]
+    if "Spring" in codes and "SOS" in codes and codes.index("SOS") > codes.index("Spring"):
+        pattern = "吸筹完成→台阶突破(Spring+SOS)"
+    elif "SOS" in codes and "ST" in codes and codes.index("ST") > codes.index("SOS"):
+        pattern = "突破回踩确认(SOS+LPS)"
+    elif "UT" in codes and "SOW" in codes and codes.index("SOW") > codes.index("UT"):
+        pattern = "派发破位确认(UT+SOW)"
+    elif "Spring" in codes and "ST" in codes:
+        pattern = "底部夯实吸筹(Spring+ST)"
+    elif pairs:
+        pattern = f"单事件主导({pairs[-1]['code']}·{pairs[-1]['match_tag']})"
     else:
-        score, tag = 0, "⚪ 台阶与事件位置分离"
+        pattern = "区间常规换手"
 
-    chain_note = " → ".join([p["summary"] for p in pairs[-4:]])
+    final_score = int(round(max(-16, min(16, weighted_score))))
+    if final_score >= 8:
+        tag = f"🔥 多头共振({pattern})"
+    elif final_score >= 3:
+        tag = f"🟢 偏多卡位({pattern})"
+    elif final_score <= -8:
+        tag = f"🔴 空头共振({pattern})"
+    elif final_score <= -3:
+        tag = f"🟠 偏空受压({pattern})"
+    else:
+        tag = f"⚪ 台阶与事件分离({pattern})"
+
+    below = [lv for lv in levels if lv["price"] <= cur_close][-3:]
+    above = [lv for lv in levels if lv["price"] > cur_close][:3]
+    selected_lvs = list(reversed(above)) + list(reversed(below))
+    ladder_view = []
+    for lv in selected_lvs:
+        lp = float(lv["price"])
+        dist_pct = round((cur_close - lp) / max(0.01, lp) * 100.0, 2)
+        tr_tags = []
+        if tr_high > 0 and abs(tr_high - lp) / lp <= 0.03:
+            tr_tags.append("TR上沿")
+        if tr_low > 0 and abs(tr_low - lp) / lp <= 0.03:
+            tr_tags.append("TR下沿")
+        ladder_view.append({
+            "label": _short_pct_label(lv["label"]),
+            "full_label": lv["label"],
+            "price": lp,
+            "role": "压力" if lp > cur_close else "支撑",
+            "dist_pct": dist_pct,
+            "tr_tags": tr_tags,
+            "events": lv_events_map.get(lp, [])
+        })
+
+    chain_note = " → ".join([p["summary"] for p in pairs[-4:]]) if pairs else "近期无极端威科夫事件"
+    anchor_note = f"{tr_alignment} ｜ 剧本:{pattern} ｜ 卡位链:{chain_note}"
     return {
-        "score": score,
+        "score": final_score,
         "tag": tag,
-        "anchor_note": f"最新:{latest['summary']} ｜ 历史卡位:{chain_note}",
-        "pairs": pairs
+        "pattern": pattern,
+        "tr_alignment": tr_alignment,
+        "anchor_note": anchor_note,
+        "pairs": pairs,
+        "ladder_view": ladder_view
     }
 
 
@@ -547,14 +666,16 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
     degraded = bool(leader.get("degraded"))
     cur_c = core_obs["cur_close"]
 
-    # 威科夫事件链 × 波谷台阶线逐事件共振
     confluence = analyze_wyckoff_pct_confluence(wyckoff, pct_info, cur_c)
 
-    # 【关键联动】直接把台阶线卡位标签挂进威科夫事件卡片每一行末尾（无需改 llm_service.py 也能立刻显示）
     ev_list = wyckoff.get("events", [])
     pairs = confluence.get("pairs", [])
     if ev_list and len(ev_list) == len(pairs):
         for ev, p in zip(ev_list, pairs):
+            ev["pct_label"] = p["lv_short"]
+            ev["pct_price"] = p["lv_price"]
+            ev["pct_diff"] = p["diff_pct"]
+            ev["pct_match"] = p["match_tag"]
             if "卡位 " not in ev.get("confirm", ""):
                 ev["confirm"] = f"{ev['confirm']} ｜ {p['badge']}"
 
@@ -588,7 +709,6 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
 
     ns_p, nr_p, jc_p, def_p = pct_info["nearest_support"]["price"], pct_info["nearest_resistance"]["price"], core_obs["juece_info"]["juece_price"], dow["defense_main"]
 
-    # 双轨制止损：稳健模式用大周期结构位，情绪模式锁死最大 -5% 紧止损
     struct_inval = min(def_p, ns_p) if cur_c >= def_p else ns_p
     if is_emotion:
         tight_cap = round(cur_c * 0.95, 2)
@@ -629,6 +749,9 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
         "confluence": confluence,
         "confluence_tag": confluence["tag"],
         "confluence_note": confluence["anchor_note"],
+        "confluence_pattern": confluence["pattern"],
+        "tr_alignment": confluence["tr_alignment"],
+        "ladder_view": confluence["ladder_view"],
         "bull_scenario": bull_scenario, "bear_scenario": bear_scenario,
         "invalidation": invalidation, "inval_price": inval_price,
         "rr_ratio": rr_ratio, "rr_label": rr_label
@@ -892,3 +1015,44 @@ def compute_zt_zb_stats(df: pd.DataFrame, freq: str = "d", window: int = 30) -> 
                 zb_count += 1
     touch_count = zt_count + zb_count
     return {"zt_count": zt_count, "zb_count": zb_count, "touch_count": touch_count, "summary": f"近{window}日涨停{touch_count}次(封{zt_count}/炸{zb_count})"}
+
+
+def build_confluence_payload(
+    wyckoff: Dict[str, Any],
+    pct_info: Dict[str, Any],
+    synthesis: Dict[str, Any]
+) -> Dict[str, Any]:
+    conf = synthesis.get("confluence", {})
+    pairs = conf.get("pairs", [])
+    ladder_view = conf.get("ladder_view", [])
+
+    events_ui = []
+    for p in pairs:
+        m_lvl = p.get("match_level", "far")
+        align = "STRONG_MATCH" if m_lvl == "exact" else ("MATCH" if m_lvl == "valid" else "NORMAL")
+        events_ui.append({
+            "event": f"{p.get('date', '')} {p.get('code', '')} ({p.get('ev_price', 0):.2f}元)",
+            "associated_zone": f"{p.get('lv_short', '')} {p.get('lv_price', 0):.2f}元 ({p.get('diff_pct', 0):+.2f}%·{p.get('match_tag', '')})",
+            "alignment": align
+        })
+
+    levels_ui = []
+    for lv in ladder_view:
+        evs = lv.get("events", [])
+        tr_tags = lv.get("tr_tags", [])
+        role_icon = "🔴" if lv.get("role") == "压力" else "🟢"
+        tag_str = f" [{'/'.join(tr_tags)}]" if tr_tags else ""
+        levels_ui.append({
+            "name": f"{role_icon} {lv.get('label', '')}{tag_str}",
+            "price": float(lv.get("price", 0.0)),
+            "hit_count": len(evs)
+        })
+
+    return {
+        "score": f"{conf.get('score', 0):+d}",
+        "summary_tag": conf.get("tag", "中性"),
+        "range_hint": f"TR[{wyckoff.get('tr_low', 0):.2f}~{wyckoff.get('tr_high', 0):.2f}] · {conf.get('pattern', '')}",
+        "events": events_ui,
+        "levels": levels_ui
+    }
+```[cite: 3]
