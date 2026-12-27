@@ -1,0 +1,29 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+  document.querySelectorAll('div, header, section').forEach(el => {
+    // 严格只命中不包含子 div/section 的最内层个股标题栏
+    if (el.querySelector('div, section')) return;
+    if (el.children.length >= 2 && el.children.length <= 8) {
+      const txt = (el.textContent || '').trim();
+      if (txt.includes('近30日涨停') && txt.includes('元') && txt.length < 120) {
+        el.classList.add('stock-header-boost');
+      }
+    }
+  });
+=======
+  // 直接定位包含「近30日涨停」的最内层标签，并把同一行内的股票名/现价/涨幅/涨停次数放大
+  document.querySelectorAll('*').forEach(el => {
+    if (el.children.length === 0 && (el.textContent || '').includes('近30日涨停')) {
+      el.style.setProperty('font-size', '0.96rem', 'important');
+      const row = el.parentElement;
+      if (row) {
+        Array.from(row.children).forEach(item => {
+          const t = (item.textContent || '').trim();
+          // 跳过右侧的日期、直连耗时和清空按钮
+          if (t.includes('前端东财') || t.includes('清空') || /^\d{8}/.test(t)) return;
+          item.style.setProperty('font-size', '0.96rem', 'important');
+        });
+      }
+    }
+  });
+>>>>>>> REPLACE
