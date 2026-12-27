@@ -1,0 +1,418 @@
+<<<FILE: main.py>>>
+<<<<<<< SEARCH
+class ChatReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    code: str = ""
+    em_ff_summary: str = ""
+    messages: List[Dict[str, str]]
+=======
+class CompareReq(BaseModel):
+    symbols: List[str]
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    code: str = ""
+
+
+def _calc_compare_score(d: Dict[str, Any]) -> Dict[str, Any]:
+    syn = d.get("syn") or {}
+    leader = d.get("leader") or {}
+    wr = d.get("winrate_info") or {}
+    net_score = int(syn.get("net_score") or 0)
+    penalty = int(syn.get("penalty") or 0)
+    degraded = bool(leader.get("degraded"))
+    tier_code = str(leader.get("tier_code") or "").lower()
+
+    tier_bonus = 0
+    if "leader" in tier_code or "dragon" in tier_code:
+        tier_bonus = 8
+    elif "core" in tier_code or "sub" in tier_code:
+        tier_bonus = 4
+
+    if degraded:
+        tier_bonus -= 10
+
+    wr_bonus = 0.0
+    if wr.get("ok"):
+        rate = wr.get("win_rate")
+        if isinstance(rate, (int, float)):
+            wr_bonus = round((rate - 50.0) * 0.1, 1)
+
+    total = round(net_score + tier_bonus + wr_bonus - penalty * 0.1, 1)
+    return {
+        "compare_score": total,
+        "net_score": net_score,
+        "tier_bonus": tier_bonus,
+        "wr_bonus": wr_bonus,
+        "degraded": degraded,
+    }
+
+
+@app.post("/api/compare")
+def compare_stocks(req: CompareReq):
+    t0 = time.time()
+    if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
+        raise HTTPException(status_code=401, detail="访问密码错误或未填写")
+
+    clean_syms = []
+    for s in (req.symbols or []):
+        ss = str(s).strip()
+        if ss and ss not in clean_syms:
+            clean_syms.append(ss)
+    clean_syms = clean_syms[:3]
+    if len(clean_syms) < 2:
+        raise HTTPException(status_code=400, detail="请至少输入 2 只不同的股票代码进行对比（最多 3 只）")
+
+    futs = {
+        sym: FETCH_POOL.submit(get_wyckoff_data, sym, req.days, req.freq, "", req.mode)
+        for sym in clean_syms
+    }
+
+    items = []
+    errors = []
+    for sym, fut in futs.items():
+        try:
+            d = fut.result(timeout=25)
+            lb = d.get("latest_bar") or {}
+            syn = d.get("syn") or {}
+            leader = d.get("leader") or {}
+            sc = _calc_compare_score(d)
+            items.append({
+                "symbol": d.get("symbol", sym),
+                "display_title": d.get("display_title", sym),
+                "data_source": d.get("data_source", ""),
+                "latest_date": str(lb.get("trade_date", "")),
+                "latest_close": lb.get("close"),
+                "latest_pct": lb.get("pct_chg"),
+                "net_score": sc["net_score"],
+                "gross_score": syn.get("gross_score", 0),
+                "penalty": syn.get("penalty", 0),
+                "compare_score": sc["compare_score"],
+                "bias_label": syn.get("bias_label", ""),
+                "bias_short": str(syn.get("bias_label", "")).split("（")[0],
+                "rr_label": syn.get("rr_label", ""),
+                "confluence_tag": syn.get("confluence_tag", ""),
+                "confluence_note": syn.get("confluence_note", ""),
+                "invalidation": syn.get("invalidation", ""),
+                "inval_price": syn.get("inval_price"),
+                "tier": leader.get("tier", ""),
+                "tier_code": leader.get("tier_code", ""),
+                "degraded": sc["degraded"],
+                "leader_summary": leader.get("summary", ""),
+                "winrate_summary": (d.get("winrate_info") or {}).get("summary", "暂无"),
+                "rs_summary": (d.get("rs_info") or {}).get("summary", "暂无"),
+                "zt_zb_summary": (d.get("zt_zb_stats") or {}).get("summary", "暂无"),
+                "conflicts_count": len(syn.get("conflicts") or []),
+            })
+        except Exception as e:
+            errors.append({"symbol": sym, "error": str(e)[:120]})
+
+    if not items:
+        raise HTTPException(status_code=502, detail=f"所有对比标的获取失败: {errors}")
+
+    items.sort(key=lambda x: (x["compare_score"], x["net_score"], not x["degraded"]), reverse=True)
+    for idx, it in enumerate(items):
+        it["rank"] = idx + 1
+        it["is_winner"] = (idx == 0)
+
+    winner = items[0]
+    runner_up = items[1] if len(items) > 1 else None
+    diff_score = round(winner["compare_score"] - runner_up["compare_score"], 1) if runner_up else 0.0
+    reason_parts = [f"净证据分 {winner['net_score']:+d}"]
+    if winner["tier"]:
+        reason_parts.append(f"身份 {winner['tier']}")
+    if winner["confluence_tag"]:
+        reason_parts.append(f"共振 {winner['confluence_tag']}")
+    if winner["degraded"]:
+        reason_parts.append("注意已触发降级熔断")
+    else:
+        reason_parts.append("未触发熔断")
+
+    return {
+        "freq": req.freq,
+        "days": req.days,
+        "mode": req.mode,
+        "elapsed_sec": round(time.time() - t0, 2),
+        "winner": {
+            "symbol": winner["symbol"],
+            "display_title": winner["display_title"],
+            "compare_score": winner["compare_score"],
+            "diff_from_second": diff_score,
+            "reason": " ｜ ".join(reason_parts),
+        },
+        "items": items,
+        "errors": errors,
+    }
+
+
+class ChatReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    code: str = ""
+    em_ff_summary: str = ""
+    messages: List[Dict[str, str]]
+>>>>>>> REPLACE
+
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+      <div class="card">
+        <div class="control-grid">
+          <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
+=======
+      <div class="card">
+        <div class="view-tabs">
+          <button id="tab-single" class="view-tab active" onclick="switchAppView('single')">📊 单只研判</button>
+          <button id="tab-compare" class="view-tab" onclick="switchAppView('compare')">⚖️ 3只同屏对比</button>
+        </div>
+
+        <div id="single-controls">
+        <div class="control-grid">
+          <input id="symbol" type="text" inputmode="numeric" placeholder="代码 (如002119)" value="002119">
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+          <div style="height:5px;background:#0f172a;border-radius:3px;overflow:hidden;">
+            <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
+          </div>
+        </div>
+      </div>
+=======
+          <div style="height:5px;background:#0f172a;border-radius:3px;overflow:hidden;">
+            <div id="progress-fill" style="height:100%;width:0%;background:linear-gradient(90deg,#0284c7,#34d399);transition:width 0.25s;"></div>
+          </div>
+        </div>
+        </div><!-- /single-controls -->
+
+        <div id="compare-controls" style="display:none;">
+          <div class="cmp-input-grid">
+            <input id="cmp-sym-1" type="text" inputmode="numeric" placeholder="标的1 (如002119)" value="002119">
+            <input id="cmp-sym-2" type="text" inputmode="numeric" placeholder="标的2 (如600519)" value="600519">
+            <input id="cmp-sym-3" type="text" inputmode="numeric" placeholder="标的3 (如300750)" value="300750">
+            <button id="cmp-btn" onclick="startCompare()">开始3只对比</button>
+          </div>
+          <div class="cmp-hint">复用上方「周期」与「访问密码」设置，并发拉取并自动评选综合最优标的。</div>
+        </div>
+      </div>
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+      <!-- 次要辅助指标折叠收纳，不喧宾夺主 -->
+      <details id="ev-fold" class="ev-fold" style="display:none;">
+        <summary>📊 其余量化证据卡（道氏 / 波浪 / OBV / 台阶线 / 资金流）</summary>
+        <div class="ev-fold-body" id="evidence-area"></div>
+      </details>
+    </div>
+=======
+      <!-- 次要辅助指标折叠收纳，不喧宾夺主 -->
+      <details id="ev-fold" class="ev-fold" style="display:none;">
+        <summary>📊 其余量化证据卡（道氏 / 波浪 / OBV / 台阶线 / 资金流）</summary>
+        <div class="ev-fold-body" id="evidence-area"></div>
+      </details>
+
+      <!-- ★ 3只同屏对比结果舞台 -->
+      <section id="compare-stage" class="compare-stage" style="display:none;">
+        <div id="cmp-winner-banner" class="cmp-winner-banner"></div>
+        <div id="cmp-cards-grid" class="cmp-cards-grid"></div>
+        <div id="cmp-table-wrap" class="cmp-table-wrap"></div>
+      </section>
+    </div>
+>>>>>>> REPLACE
+
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  details.ev-fold .ev-fold-body { padding: 8px 8px 2px; }
+=======
+  details.ev-fold .ev-fold-body { padding: 8px 8px 2px; }
+
+  /* 视图切换 & 3只同屏对比版面 */
+  .view-tabs { display: flex; gap: 6px; margin-bottom: 8px; }
+  .view-tab {
+    flex: 1; min-height: 32px; padding: 4px 10px; border-radius: 7px;
+    border: 1px solid #334155; background: #0f172a; color: #94a3b8;
+    font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: all 0.2s;
+  }
+  .view-tab.active {
+    background: linear-gradient(135deg, #0284c7, #0369a1);
+    color: #f8fafc; border-color: #38bdf8;
+  }
+  .cmp-input-grid {
+    display: grid; grid-template-columns: repeat(3, 1fr) auto; gap: 6px; align-items: center;
+  }
+  .cmp-hint { font-size: 0.72rem; color: #64748b; margin-top: 6px; }
+  .compare-stage { margin: 10px 0; display: flex; flex-direction: column; gap: 10px; }
+  .cmp-winner-banner {
+    padding: 12px 14px; border-radius: 10px;
+    background: linear-gradient(135deg, rgba(16,185,129,0.16), rgba(15,23,42,0.92));
+    border: 1px solid rgba(52,211,153,0.55);
+    border-left: 4px solid #34d399;
+    box-shadow: 0 4px 14px rgba(0,0,0,0.3);
+  }
+  .cmp-winner-title { font-size: 0.96rem; font-weight: 700; color: #f8fafc; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .cmp-winner-badge { font-size: 0.72rem; padding: 2px 8px; border-radius: 999px; background: rgba(250,204,21,0.16); color: #facc15; border: 1px solid rgba(250,204,21,0.45); }
+  .cmp-winner-reason { margin-top: 4px; font-size: 0.78rem; color: #cbd5e1; line-height: 1.45; }
+  .cmp-cards-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+  .cmp-card {
+    background: #0f172a; border: 1px solid #283548; border-radius: 10px; padding: 10px;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .cmp-card.winner {
+    border-color: #34d399;
+    background: linear-gradient(160deg, rgba(16,185,129,0.08), #0f172a 55%);
+    box-shadow: 0 0 0 1px rgba(52,211,153,0.25);
+  }
+  .cmp-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px; }
+  .cmp-rank { font-size: 0.7rem; padding: 1px 6px; border-radius: 999px; background: #1e293b; color: #94a3b8; font-weight: 700; }
+  .cmp-rank.top { background: rgba(250,204,21,0.18); color: #facc15; border: 1px solid rgba(250,204,21,0.45); }
+  .cmp-price { font-size: 0.92rem; font-weight: 700; color: #f8fafc; }
+  .cmp-kv { display: flex; justify-content: space-between; font-size: 0.74rem; color: #cbd5e1; border-bottom: 1px dashed #1e293b; padding-bottom: 3px; gap: 6px; }
+  .cmp-kv span:first-child { color: #64748b; flex-shrink: 0; }
+  .cmp-kv span:last-child { text-align: right; }
+  .cmp-deep-btn {
+    margin-top: 4px; min-height: 28px; border-radius: 6px; border: 1px solid #334155;
+    background: #1e293b; color: #e2e8f0; font-size: 0.74rem; cursor: pointer;
+  }
+  .cmp-deep-btn:hover { border-color: #38bdf8; color: #38bdf8; }
+  .cmp-table-wrap { overflow-x: auto; background: #0f172a; border: 1px solid #283548; border-radius: 8px; }
+  .cmp-table { width: 100%; border-collapse: collapse; font-size: 0.75rem; color: #cbd5e1; }
+  .cmp-table th, .cmp-table td { padding: 6px 8px; border-bottom: 1px solid #1e293b; text-align: left; }
+  .cmp-table th { background: #162032; color: #94a3b8; font-weight: 600; }
+  .cmp-table td.best { color: #34d399; font-weight: 700; }
+  @media (max-width: 780px) {
+    .cmp-input-grid, .cmp-cards-grid { grid-template-columns: 1fr; }
+  }
+>>>>>>> REPLACE
+
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+    setChat(true);
+  }
+}
+=======
+    setChat(true);
+  }
+}
+
+let currentAppView = 'single';
+
+function switchAppView(view) {
+  currentAppView = view === 'compare' ? 'compare' : 'single';
+  const isCmp = currentAppView === 'compare';
+  document.getElementById('tab-single').classList.toggle('active', !isCmp);
+  document.getElementById('tab-compare').classList.toggle('active', isCmp);
+  document.getElementById('single-controls').style.display = isCmp ? 'none' : '';
+  document.getElementById('compare-controls').style.display = isCmp ? '' : 'none';
+  document.getElementById('status-wrap').style.display = isCmp ? 'none' : '';
+  document.getElementById('confluence-stage').style.display = isCmp ? 'none' : (document.getElementById('conf-wyckoff-body').dataset.hasData ? 'block' : 'none');
+  document.getElementById('chat-stream').style.display = isCmp ? 'none' : '';
+  document.getElementById('ev-fold').style.display = isCmp ? 'none' : (document.getElementById('evidence-area').innerHTML ? 'block' : 'none');
+  document.getElementById('chat-bar').style.display = isCmp ? 'none' : '';
+  document.getElementById('compare-stage').style.display = isCmp ? 'flex' : 'none';
+}
+
+function jumpToDeepAnalyze(sym) {
+  document.getElementById('symbol').value = sym;
+  switchAppView('single');
+  startAnalysis();
+}
+
+async function startCompare() {
+  const syms = [
+    document.getElementById('cmp-sym-1').value.trim(),
+    document.getElementById('cmp-sym-2').value.trim(),
+    document.getElementById('cmp-sym-3').value.trim(),
+  ].filter(Boolean);
+  if (syms.length < 2) {
+    alert('请至少填写 2 只股票代码进行对比');
+    return;
+  }
+  const tf = (document.getElementById('timeframe').value || 'd:120').split(':');
+  const freq = tf[0] || 'd';
+  const days = Number(tf[1] || 120);
+  const mode = (document.getElementById('mode') && document.getElementById('mode').value) || 'emotion';
+  const code = (document.getElementById('code') && document.getElementById('code').value.trim()) || '';
+
+  const btn = document.getElementById('cmp-btn');
+  const banner = document.getElementById('cmp-winner-banner');
+  const grid = document.getElementById('cmp-cards-grid');
+  const tbl = document.getElementById('cmp-table-wrap');
+  btn.disabled = true;
+  btn.innerText = '对比计算中...';
+  banner.innerHTML = `<div class="cmp-winner-title">⏳ 正在并发拉取 ${syms.join(' / ')} 行情与量化结构...</div>`;
+  grid.innerHTML = '';
+  tbl.innerHTML = '';
+  document.getElementById('compare-stage').style.display = 'flex';
+
+  try {
+    const resp = await fetch('/api/compare', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbols: syms, days, freq, mode, code })
+    });
+    const d = await resp.json();
+    if (!resp.ok) throw new Error(d.detail || '对比失败');
+    renderCompareResult(d);
+  } catch (e) {
+    banner.innerHTML = `<div class="cmp-winner-title" style="color:#fca5a5;">❌ 对比失败：${e.message}</div>`;
+  } finally {
+    btn.disabled = false;
+    btn.innerText = '开始3只对比';
+  }
+}
+
+function renderCompareResult(d) {
+  const w = d.winner;
+  const items = d.items || [];
+  document.getElementById('cmp-winner-banner').innerHTML = `
+    <div class="cmp-winner-title">
+      <span>🏆 综合最优：${w.display_title}</span>
+      <span class="cmp-winner-badge">对比总分 ${w.compare_score} · 领先第2名 +${w.diff_from_second} · ${d.elapsed_sec}s</span>
+    </div>
+    <div class="cmp-winner-reason">优选依据：${w.reason}</div>
+  `;
+
+  document.getElementById('cmp-cards-grid').innerHTML = items.map(it => {
+    const pctNum = Number(it.latest_pct || 0);
+    const pctColor = pctNum > 0 ? '#f87171' : (pctNum < 0 ? '#34d399' : '#94a3b8');
+    return `
+      <div class="cmp-card ${it.is_winner ? 'winner' : ''}">
+        <div class="cmp-card-head">
+          <div>
+            <div style="font-size:0.86rem;font-weight:700;color:#f8fafc;">${it.display_title}</div>
+            <div class="cmp-price">${it.latest_close ?? '-'} <span style="font-size:0.74rem;color:${pctColor};">${pctNum >= 0 ? '+' : ''}${it.latest_pct ?? 0}%</span></div>
+          </div>
+          <span class="cmp-rank ${it.is_winner ? 'top' : ''}">${it.is_winner ? '🥇 #1 最优' : '#' + it.rank}</span>
+        </div>
+        <div class="cmp-kv"><span>对比总分</span><span style="font-weight:700;color:${it.is_winner ? '#34d399' : '#e2e8f0'};">${it.compare_score}</span></div>
+        <div class="cmp-kv"><span>净证据分</span><span>${it.net_score >= 0 ? '+' : ''}${it.net_score} (惩罚-${it.penalty})</span></div>
+        <div class="cmp-kv"><span>龙头层级</span><span>${it.tier || '-'}${it.degraded ? ' 🛑降级' : ''}</span></div>
+        <div class="cmp-kv"><span>倾向/盈亏</span><span>${it.bias_short || '-'}</span></div>
+        <div class="cmp-kv"><span>威科夫共振</span><span>${it.confluence_tag || '-'}</span></div>
+        <div class="cmp-kv"><span>失效止损</span><span>${it.invalidation || '-'}</span></div>
+        <button class="cmp-deep-btn" onclick="jumpToDeepAnalyze('${it.symbol}')">🔍 深度研判此股</button>
+      </div>
+    `;
+  }).join('');
+
+  const heads = items.map(it => `<th>${it.is_winner ? '🏆 ' : ''}${it.symbol}</th>`).join('');
+  const row = (label, fn) => `<tr><td style="color:#94a3b8;">${label}</td>${items.map(it => `<td class="${it.is_winner ? 'best' : ''}">${fn(it)}</td>`).join('')}</tr>`;
+  document.getElementById('cmp-table-wrap').innerHTML = `
+    <table class="cmp-table">
+      <thead><tr><th>对比维度</th>${heads}</tr></thead>
+      <tbody>
+        ${row('对比总分', it => it.compare_score)}
+        ${row('净证据分', it => (it.net_score >= 0 ? '+' : '') + it.net_score)}
+        ${row('龙头身份', it => it.tier || '-')}
+        ${row('盈亏比', it => it.rr_label || '-')}
+        ${row('60日胜率', it => it.winrate_summary || '-')}
+        ${row('相对强度', it => it.rs_summary || '-')}
+        ${row('冲突项数', it => it.conflicts_count)}
+      </tbody>
+    </table>
+  `;
+}
+>>>>>>> REPLACE
