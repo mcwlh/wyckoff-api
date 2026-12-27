@@ -1,0 +1,17 @@
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+      <!-- ★ 四周期箱体突破(45/120/250/500) × 百分比价格线（同款胶囊图标行） -->
+      <div id="box-badge-row" class="box-badge-row" style="display:none;"></div>
+
+      <div id="chat-stream"></div>
+=======
+      <div id="chat-stream"></div>
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+      <section id="confluence-stage" class="confluence-stage" style="display:none;">
+=======
+      <!-- ★ 四周期箱体突破(45/120/250/500) × 百分比价格线（同款胶囊图标行） -->
+      <div id="box-badge-row" class="box-badge-row" style="display:none;"></div>
+
+      <section id="confluence-stage" class="confluence-stage" style="display:none;">
+>>>>>>> REPLACE
