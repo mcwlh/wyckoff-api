@@ -1,5 +1,0 @@
-<<<FILE: indicators.py>>>
-<<<<<<< SEARCH
-```[cite: 3]
-=======
->>>>>>> REPLACE

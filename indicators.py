@@ -1055,4 +1055,4 @@ def build_confluence_payload(
         "events": events_ui,
         "levels": levels_ui
     }
-```[cite: 3]
+
