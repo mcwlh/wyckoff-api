@@ -1,4 +1,3 @@
-
 <<<FILE: main.py>>>
 <<<<<<< SEARCH
     compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats
@@ -7,4 +6,37 @@
     compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats,
     build_confluence_payload
 )
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+    syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
+    recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
+=======
+    syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
+    confluence_data = build_confluence_payload(wyckoff, pct_info, syn)
+    recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+        "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "leader": leader, "syn": syn,
+        "zt_zb_stats": zt_zb_stats, "idx_bench": idx_bench,
+=======
+        "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "leader": leader, "syn": syn,
+        "confluence_data": confluence_data,
+        "zt_zb_stats": zt_zb_stats, "idx_bench": idx_bench,
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+            "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
+            "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
+=======
+            "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
+            "confluence_data": data["confluence_data"],
+            "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+        "core_banner": data["core_obs"]["ui_core_banner"], "quant_tables_html": data["quant_tables_html"],
+        "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
+=======
+        "core_banner": data["core_obs"]["ui_core_banner"],
+        "confluence_data": data["confluence_data"],
+        "quant_tables_html": data["quant_tables_html"],
+        "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
 >>>>>>> REPLACE
