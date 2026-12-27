@@ -594,6 +594,24 @@ function cleanAndFlattenLayout() {
       }
     }
   });
+  // 2.8 全局删除页面上所有「强势情绪模式」字样，并将个股标题栏字体略微调大
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null, false);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.nodeValue && node.nodeValue.includes('强势情绪模式')) {
+      node.nodeValue = node.nodeValue
+        .replace(/强势情绪模式\s*[·|•]?\s*/g, '')
+        .replace(/[·|•]\s*强势情绪模式/g, '');
+    }
+  }
+  document.querySelectorAll('div, header, section').forEach(el => {
+    if (el.children.length >= 2 && el.children.length <= 10) {
+      const txt = el.textContent || '';
+      if (txt.includes('近30日涨停') && txt.includes('元')) {
+        el.classList.add('stock-header-boost');
+      }
+    }
+  });
   // 3. 隐藏顶部 #confluence-stage 里重复的「百分比能级标尺」整列
   const pctBody = document.getElementById('conf-pct-body');
   if (pctBody && pctBody.parentElement) {

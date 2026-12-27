@@ -348,6 +348,12 @@
     gap: 3px !important;
   }
 
+  /* ★ 顶部个股标题栏（代码/名称/现价/涨幅/涨停次数）：字体略微调大更清晰 */
+  .stock-header-boost,
+  .stock-header-boost * {
+    font-size: 0.92rem !important;
+  }
+
   /* ★ 合并紧凑版：两行排完所有核心指标与四期箱体 */
   .box-badge-row {
     display: flex !important;
