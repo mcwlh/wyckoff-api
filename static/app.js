@@ -610,9 +610,20 @@ function cleanAndFlattenLayout() {
   });
 }
 
+function unlockRunButtonFallback() {
+  const btns = Array.from(document.querySelectorAll('button'));
+  btns.forEach(b => {
+    if ((b.textContent || '').includes('计算中')) {
+      b.disabled = false;
+      b.textContent = '开始研判';
+    }
+  });
+}
+
 function renderConfluenceStage(p) {
   try { renderBoxBreakoutPills(p && p.box_breakout); } catch (e) { console.error(e); }
   try { setTimeout(cleanAndFlattenLayout, 50); } catch (e) { console.error(e); }
+  try { setTimeout(unlockRunButtonFallback, 800); } catch (e) { console.error(e); }
   const stage = document.getElementById('confluence-stage');
   const badge = document.getElementById('conf-score-badge');
   const hint = document.getElementById('conf-range-hint');
