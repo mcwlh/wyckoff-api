@@ -26,9 +26,6 @@
   .changelog-box summary::-webkit-details-marker { display: none; }
   .changelog-box ul { margin: 6px 0 2px 16px; padding: 0; line-height: 1.55; }
   .changelog-box li b { color: #fbbf24; }
->>>>>>> REPLACE
-<<<<<<< SEARCH
-  /* 更新日志折叠备注 */
 =======
 >>>>>>> REPLACE
 
