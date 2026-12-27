@@ -23,7 +23,8 @@ from indicators import (
     analyze_elliott_candidates, analyze_obv_joint, evaluate_leader_profile,
     compute_synthesis_engine, compute_backtest_recap, compute_recent_winrate_fast,
     compute_relative_strength, compute_pct_levels, compute_ma_trend_score,
-    compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats
+    compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats,
+    build_confluence_payload
 )
 from llm_service import (
     LLM_MODEL, LLM_FALLBACK_MODEL, CONCISE_SYNTHESIS_PROMPT,
@@ -124,7 +125,6 @@ def _get_or_build_base_df(
     today_str = end_dt.strftime("%Y%m%d")
     trading_now = is_cn_trading_time(end_dt)
 
-    # 方案B：优先采用前端 JSONP 直连传来的日线 K 线（绕过海外 Render 机房 IP 拦截）
     if freq == "d" and client_klines and len(client_klines) >= 30:
         try:
             if client_name and client_name.strip():
@@ -259,6 +259,7 @@ def get_wyckoff_data(
     rs_info = compute_relative_strength(df, idx_bench) if freq == "d" else {"ok": False, "summary": "分钟级不统计"}
     leader = evaluate_leader_profile(df, freq=freq, zt_zb_stats=zt_zb_stats, rs_info=rs_info, idx_bench=idx_bench)
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
+    confluence_data = build_confluence_payload(wyckoff, pct_info, syn)
     recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
 
     quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps, winrate_info, rs_info, leader)
@@ -272,6 +273,7 @@ def get_wyckoff_data(
         "data_source": source, "is_realtime_patched": is_rt, "latest_bar": latest_bar,
         "pct_info": pct_info, "core_obs": {**core_obs, "ui_core_banner": enhanced_banner},
         "wyckoff": wyckoff, "dow": dow, "wave": wave, "obv": obv, "leader": leader, "syn": syn,
+        "confluence_data": confluence_data,
         "zt_zb_stats": zt_zb_stats, "idx_bench": idx_bench,
         "recaps": recaps, "winrate_info": winrate_info, "rs_info": rs_info,
         "degraded_banner": degraded_banner, "quant_tables_html": quant_tables_html
@@ -353,6 +355,7 @@ def analyze_stock_stream(req: AnalyzeReq):
             "latest_close": lb["close"], "latest_pct": lb.get("pct_chg"), "net_score": syn["net_score"], "inval_price": syn["inval_price"],
             "bias_short": syn["bias_label"].split("（")[0], "zt_zb_summary": data["zt_zb_stats"]["summary"],
             "pct_banner": data["pct_info"]["ui_banner"], "core_banner": data["core_obs"]["ui_core_banner"],
+            "confluence_data": data["confluence_data"],
             "quant_tables_html": data["quant_tables_html"], "init_prompt": init_prompt,
             "data_elapsed_sec": round(time.time() - t0, 2)
         }
@@ -392,7 +395,9 @@ def analyze_stock(req: AnalyzeReq):
         "degraded_banner": data["degraded_banner"], "data_source": data["data_source"],
         "latest_date": str(lb["trade_date"]), "latest_close": lb["close"], "latest_pct": lb.get("pct_chg"),
         "zt_zb_summary": data["zt_zb_stats"]["summary"], "pct_banner": data["pct_info"]["ui_banner"],
-        "core_banner": data["core_obs"]["ui_core_banner"], "quant_tables_html": data["quant_tables_html"],
+        "core_banner": data["core_obs"]["ui_core_banner"],
+        "confluence_data": data["confluence_data"],
+        "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
     }
 
@@ -420,7 +425,7 @@ def chat_followup(req: ChatReq):
         deg_part = "，⚠️已触发龙头掉队熔断" if d["leader"]["degraded"] else ""
         trimmed[-1]["content"] += f"\n\n【最新状态】{d['mode_label']}·{d['leader']['tier']}{deg_part}·净证据分{d['syn']['net_score']:+d}，威科夫×台阶线:{d['syn']['confluence_tag']}，盈亏比{d['syn']['rr_label']}{em_part}，失效位:{d['syn']['invalidation']}。用200-300字大白话直接回答，不画表格。"
     reply = call_llm([{"role": "system", "content": "你是A股强势情绪与量化风控操盘手，回答精炼直接，严禁把高于现价写成支撑。"}] + trimmed, max_tokens=450)
-    return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "quant_tables_html": d["quant_tables_html"]}
+    return {"reply": reply, "elapsed_sec": round(time.time() - t0, 1), "pct_banner": d["pct_info"]["ui_banner"], "core_banner": d["core_obs"]["ui_core_banner"], "confluence_data": d["confluence_data"], "quant_tables_html": d["quant_tables_html"]}
 
 
 @app.get("/", response_class=HTMLResponse)
