@@ -490,7 +490,8 @@ function renderHist() {
 function quickRun(sym, tf, anc, mode) {
   document.getElementById('symbol').value = sym;
   document.getElementById('timeframe').value = tf;
-  document.getElementById('anchor').value = anc || '';
+  const anchorEl = document.getElementById('anchor');
+  if (anchorEl) anchorEl.value = anc || '';
   document.getElementById('mode').value = mode || 'emotion';
   startAnalysis();
 }
@@ -530,6 +531,65 @@ function renderMemoryBar(sym) {
   txt.innerHTML = `🧠 <b>已载入该股本地记忆：</b>${sum}`;
 }
 
+// ★ 新增：威科夫 × 百分比结构线 核心共振主舞台渲染
+function renderConfluenceStage(p) {
+  const stage = document.getElementById('confluence-stage');
+  const badge = document.getElementById('conf-score-badge');
+  const hint = document.getElementById('conf-range-hint');
+  const wyckoffBody = document.getElementById('conf-wyckoff-body');
+  const pctBody = document.getElementById('conf-pct-body');
+  if (!stage || !wyckoffBody || !pctBody) return;
+
+  if (!p || (!p.confluence_data && !p.pct_banner && !p.core_banner)) {
+    stage.style.display = 'none';
+    return;
+  }
+  stage.style.display = 'block';
+
+  // 1. 优先使用后端结构化 confluence_data（后续升级 indicators.py 后自动启用）
+  if (p.confluence_data && typeof p.confluence_data === 'object') {
+    const cd = p.confluence_data;
+    if (badge) {
+      const score = cd.score != null ? `共振分 ${cd.score}` : (cd.summary_tag || '已映射');
+      badge.innerText = score;
+    }
+    if (hint) hint.innerText = cd.range_hint || `${p.latest_date || ''} · 现价 ${Number(p.latest_close || 0).toFixed(2)}元`;
+
+    if (Array.isArray(cd.events) && cd.events.length) {
+      wyckoffBody.innerHTML = cd.events.map(ev => {
+        const alignTag = ev.alignment === 'STRONG_MATCH'
+          ? `<span style="color:#34d399;font-weight:700;">[强共振]</span>`
+          : (ev.alignment === 'MATCH' ? `<span style="color:#38bdf8;">[命中]</span>` : '');
+        const zoneTxt = ev.associated_zone ? ` → <b>${ev.associated_zone}</b>` : '';
+        return `<div style="margin-bottom:4px;">• <span style="color:#f8fafc;">${ev.event || ev.label}</span>${zoneTxt} ${alignTag}</div>`;
+      }).join('');
+    } else {
+      wyckoffBody.innerHTML = `<div style="color:#94a3b8;">${p.core_banner || '暂未检测到显著威科夫事件'}</div>`;
+    }
+
+    if (Array.isArray(cd.levels) && cd.levels.length) {
+      pctBody.innerHTML = cd.levels.map(lv => {
+        const hitCls = lv.hit_count > 0 ? 'color:#fbbf24;font-weight:700;' : 'color:#cbd5e1;';
+        return `<div style="margin-bottom:4px;${hitCls}">${lv.name}: ${Number(lv.price).toFixed(2)}元 ${lv.hit_count > 0 ? `(命中${lv.hit_count}次)` : ''}</div>`;
+      }).join('');
+    } else {
+      pctBody.innerHTML = `<div style="color:#94a3b8;">${p.pct_banner || '暂无百分比结构线数据'}</div>`;
+    }
+    return;
+  }
+
+  // 2. 向后兼容模式：自动从现有 pct_banner / core_banner 抽取核心信息置顶突出
+  if (badge) {
+    const scoreStr = p.net_score !== undefined ? `综合净分 ${p.net_score >= 0 ? '+' : ''}${p.net_score}` : '已对齐';
+    badge.innerText = scoreStr;
+  }
+  if (hint) {
+    hint.innerText = `${p.latest_date || ''} · 现价 ${Number(p.latest_close || 0).toFixed(2)}元`;
+  }
+  wyckoffBody.innerHTML = `<div style="color:#e2e8f0;white-space:pre-line;">${(p.core_banner || '暂无核心结构摘要').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>`;
+  pctBody.innerHTML = `<div style="color:#38bdf8;white-space:pre-line;">${(p.pct_banner || '暂无百分比标尺数据').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}</div>`;
+}
+
 const SNAP_KEY = 'wyckoff_snap_v1';
 const SNAP_MAX = 20;
 
@@ -565,6 +625,7 @@ function saveSnapshot(meta, analysisText) {
       zt_zb_summary: meta.zt_zb_summary,
       pct_banner: meta.pct_banner,
       core_banner: meta.core_banner,
+      confluence_data: meta.confluence_data || null,
       quant_tables_html: meta.quant_tables_html,
       init_prompt: meta.init_prompt,
       data_elapsed_sec: meta.data_elapsed_sec
@@ -635,6 +696,7 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   document.getElementById('core-ruler').innerText = p.core_banner || '';
   document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
   const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
+  renderConfluenceStage(p);
   renderMemoryBar(p.symbol);
 }
 
@@ -686,6 +748,7 @@ function setChat(on) {
 function clearView() {
   chatHistory = []; currentSymbol = ""; currentEmFFSummary = "";
   document.getElementById('evidence-area').innerHTML = ''; const ef = document.getElementById('ev-fold'); if (ef) { ef.style.display = 'none'; ef.open = false; }
+  const cs = document.getElementById('confluence-stage'); if (cs) cs.style.display = 'none';
   document.getElementById('chat-stream').innerHTML = '';
   document.getElementById('status-wrap').style.display = 'none';
   document.getElementById('deg-banner').style.display = 'none';
@@ -857,6 +920,7 @@ async function startAnalysis() {
   currentEmFFSummary = '';
   document.getElementById('deg-banner').style.display = 'none';
   document.getElementById('evidence-area').innerHTML = ''; const ef = document.getElementById('ev-fold'); if (ef) { ef.style.display = 'none'; ef.open = false; }
+  const cs = document.getElementById('confluence-stage'); if (cs) cs.style.display = 'none';
   document.getElementById('chat-stream').innerHTML = '';
   startProgress('1/3 正在拉取前复权行情、检验龙头基因与回溯...', 15);
 
@@ -918,6 +982,7 @@ async function startAnalysis() {
           document.getElementById('core-ruler').innerText = p.core_banner;
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
           const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
+          renderConfluenceStage(p);
           saveHist(p.symbol, p.display_title, freq + ':' + days, anchor, mode);
           renderMemoryBar(p.symbol);
           updateProgress(60, '2/3 指标与回溯已就绪，正在流式推演 & 直连东财资金...');
