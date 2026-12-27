@@ -1,40 +1,58 @@
 <<<FILE: main.py>>>
 <<<<<<< SEARCH
-APP_VERSION = "7.9.4.2"
-CACHE_VER = "v7942"
-=======
 APP_VERSION = "7.9.4.3"
 CACHE_VER = "v7943"
->>>>>>> REPLACE
-<<<FILE: indicators.py>>>
-<<<<<<< SEARCH
-MODE_LABELS = {"emotion": "强势情绪模式", "steady": "稳健波段模式"}
 =======
-MODE_LABELS = {"emotion": "强势情绪模式"}
->>>>>>> REPLACE
-<<<FILE: llm_service.py>>>
-<<<<<<< SEARCH
-2. **模式匹配与仓位建议**：结合当前风偏模式（强势情绪/稳健波段）、盈亏比与大盘强弱，给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议。
-=======
-2. **模式匹配与仓位建议**：结合当前强势情绪模式、盈亏比与大盘强弱，给出【空仓等待 / 轻仓试探 / 回踩低吸 / 逢高减仓】建议。
+APP_VERSION = "7.9.4.4"
+CACHE_VER = "v7944"
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
-<title>A股研判终端 v7.9.4.2</title>
-<link rel="stylesheet" href="/static/style.css?v=7.9.4.2">
-=======
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>A股研判终端 v7.9.4.3</title>
 <link rel="stylesheet" href="/static/style.css?v=7.9.4.3">
+=======
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>A股研判终端 v7.9.4.4</title>
+<link rel="stylesheet" href="/static/style.css?v=7.9.4.4">
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
-        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.2</small></span>
-=======
         <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.3</small></span>
+        <button id="toggle-side-btn" class="btn-sec" style="min-height:26px;padding:1px 8px;font-size:0.74rem;" onclick="toggleSidePanel()">隐藏涨停榜</button>
+=======
+        <span>📈 A股研判终端 <small style="font-size:0.74rem;color:#34d399;font-weight:normal;">v7.9.4.4</small></span>
 >>>>>>> REPLACE
 <<<FILE: templates/index.html>>>
 <<<<<<< SEARCH
-<script src="/static/app.js?v=7.9.4.2"></script>
-=======
 <script src="/static/app.js?v=7.9.4.3"></script>
+=======
+<script src="/static/app.js?v=7.9.4.4"></script>
+>>>>>>> REPLACE
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+function toggleSidePanel() {
+  const layout = document.querySelector('.app-layout');
+  const btn = document.getElementById('toggle-side-btn');
+  if (!layout || !btn) return;
+  const collapsed = layout.classList.toggle('side-collapsed');
+  btn.innerText = collapsed ? '显示涨停榜' : '隐藏涨停榜';
+}
+
+function md2html(md) {
+=======
+function md2html(md) {
+>>>>>>> REPLACE
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1340px; margin: 0 auto; padding: 10px 10px calc(76px + env(safe-area-inset-bottom)); line-height: 1.42; font-size: 14px; }
+=======
+  html, body { overflow-x: hidden; max-width: 100%; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #e2e8f0; max-width: 1340px; margin: 0 auto; padding: 10px 10px calc(76px + env(safe-area-inset-bottom)); line-height: 1.42; font-size: 14px; }
+>>>>>>> REPLACE
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  input, select, button { min-height: 36px; padding: 5px 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 13.5px; width: 100%; }
+=======
+  input, select, button { min-height: 36px; padding: 5px 8px; border-radius: 6px; border: 1px solid #334155; background: #0f172a; color: #f8fafc; font-size: 16px; width: 100%; }
 >>>>>>> REPLACE
