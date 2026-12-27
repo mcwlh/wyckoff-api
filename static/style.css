@@ -294,9 +294,16 @@
     padding: 0 !important;
     background: transparent !important;
   }
-  /* 隐藏与顶部「威科夫 × 百分比结构线」重叠的旧子卡 */
+  /* 隐藏顶部「百分比能级标尺」，保留下面更清晰的「关键台阶线位 × 威科夫事件共振」 */
   .dup-wyckoff-hidden {
     display: none !important;
+  }
+  #conf-pct-body,
+  .conf-pct-col {
+    display: none !important;
+  }
+  #confluence-stage .conf-grid {
+    grid-template-columns: 1fr !important;
   }
 
   /* 同款胶囊图标徽章：四周期箱体突破 × 百分比价格线 */

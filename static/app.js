@@ -579,8 +579,13 @@ function cleanAndFlattenLayout() {
       d.classList.add('quant-fold');
     }
   });
-  // 2. 自动隐藏下方与顶部共振舞台重复的旧卡片（威科夫事件链 / 台阶共振）
-  const dupTitles = ['威科夫×台阶共振', '威科夫区间事件链', '关键台阶线位'];
+  // 2. 隐藏与顶部重叠的旧子卡，保留下方更好用的「关键台阶线位 × 威科夫事件共振」
+  const dupTitles = ['威科夫×台阶共振', '威科夫区间事件链'];
+  // 3. 隐藏顶部 #confluence-stage 里重复的「百分比能级标尺」整列
+  const pctBody = document.getElementById('conf-pct-body');
+  if (pctBody && pctBody.parentElement) {
+    pctBody.parentElement.classList.add('conf-pct-col');
+  }
   document.querySelectorAll('.quant-card, .evidence-card, .card, table, section, div').forEach(el => {
     if (el.id === 'confluence-stage' || el.closest('#confluence-stage')) return;
     if (el.children.length > 0 && el.children.length <= 4) {
