@@ -797,6 +797,10 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
 function renderBoxBreakoutPills(bb) {
   const row = document.getElementById('box-badge-row');
   if (!row) return;
+  const conf = document.getElementById('confluence-stage');
+  if (conf && conf.parentNode && row.nextElementSibling !== conf) {
+    conf.parentNode.insertBefore(row, conf);
+  }
   if (!bb || !bb.ok) {
     row.style.display = 'flex';
     row.innerHTML = '<span class="box-pill cool">📦 四期箱体：当前数据暂无箱体字段（请点「开始研判」重新拉取）</span>';
