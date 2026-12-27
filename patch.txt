@@ -1,6 +1,57 @@
-# 更新日志 (CHANGELOG)
+<<<FILE: templates/index.html>>>
+<<<<<<< SEARCH
+      <!-- ★ 功能改进备注 / 更新日志（自动读取 static/CHANGELOG.md） -->
+      <details class="changelog-box">
+        <summary>📝 更新日志（点击展开）</summary>
+        <div id="changelog-list">加载中...</div>
+      </details>
 
-## v7.9.0（2026-12-26）
-- 新增「四周期箱体突破(45/120/250/500根) × 百分比价格线 × 量价齐升」同款胶囊图标行
-- 完全不改动原有评分与对比总分逻辑，仅作独立统计与展示
-- 3只同屏对比同步新增「四期箱体」字段
+      <div id="chat-stream"></div>
+=======
+      <div id="chat-stream"></div>
+>>>>>>> REPLACE
+
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  /* 更新日志折叠备注 */
+  .changelog-box {
+    margin: 6px 0 8px; padding: 6px 10px;
+    border-radius: 8px; background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(51, 65, 85, 0.8);
+    font-size: 0.75rem; color: #94a3b8;
+  }
+  .changelog-box summary {
+    cursor: pointer; font-weight: 700; color: #cbd5e1; list-style: none;
+  }
+  .changelog-box summary::-webkit-details-marker { display: none; }
+  .changelog-box ul { margin: 6px 0 2px 16px; padding: 0; line-height: 1.55; }
+  .changelog-box li b { color: #fbbf24; }
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+  /* 更新日志折叠备注 */
+=======
+>>>>>>> REPLACE
+
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+// ★ 从独立文件 static/CHANGELOG.md 读取更新日志
+async function loadChangelog() {
+  const box = document.getElementById('changelog-list');
+  if (!box) return;
+  try {
+    const res = await fetch('/static/CHANGELOG.md?t=' + Date.now());
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const md = await res.text();
+    const lines = md.split(/\r?\n/).filter(l => l.trim().startsWith('- '));
+    if (!lines.length) { box.innerHTML = '<ul><li>暂无记录</li></ul>'; return; }
+    box.innerHTML = '<ul>' + lines.map(l => {
+      const txt = l.replace(/^-\s+/, '').replace(/\*\*(.*?)\*\*/g, '<b>$1</b>');
+      return `<li>${txt}</li>`;
+    }).join('') + '</ul>';
+  } catch (e) {
+    box.innerHTML = '<ul><li>更新日志加载失败（请确认已创建 static/CHANGELOG.md）</li></ul>';
+  }
+}
+document.addEventListener('DOMContentLoaded', loadChangelog);
+=======
+>>>>>>> REPLACE
