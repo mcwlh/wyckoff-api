@@ -1,7 +1,7 @@
 <<<FILE: main.py>>>
 <<<<<<< SEARCH
-APP_VERSION = "7.8.9"
-CACHE_VER = "v789"
+APP_VERSION = "7.8.8"
+CACHE_VER = "v788"
 =======
 APP_VERSION = "7.9.0"
 CACHE_VER = "v790"
