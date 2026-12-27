@@ -863,25 +863,27 @@ function renderBoxBreakoutPills(bb) {
   const pills = [];
   const mainCls = bb.vol_price_ok && (bb.tag || '').includes('破') ? 'hot'
     : ((bb.tag || '').includes('破') || (bb.tag || '').includes('临近') ? 'warn' : 'cool');
-  const cleanTag = (bb.tag || '-').replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '');
+  // 精简总标签（如「三期共振突破·量价齐升」->「三期共振」）
+  const cleanTag = (bb.tag || '-').replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '')
+    .replace('突破·量价齐升', '').replace('·量价齐升', '');
   pills.push(`<span class="box-pill ${mainCls}">${cleanTag}</span>`);
 
   (bb.boxes || []).forEach(b => {
     const shortName = (b.name || '').replace('箱体', '');
     if (!b.ok) {
-      pills.push(`<span class="box-pill cool">${shortName}(${b.window}):样本不足</span>`);
+      pills.push(`<span class="box-pill cool">${shortName}(${b.window}):不足</span>`);
       return;
     }
     const cls = b.broken ? (bb.vol_price_ok ? 'hot' : 'warn') : (b.dist_high_pct >= -3.0 ? 'warn' : 'cool');
     const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
     const hm = b.high_pct_match;
-    const resTxt = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
-      ? ` · ${hm.match_tag}${hm.price.toFixed(2)}` : '';
-    pills.push(`<span class="box-pill ${cls}">${shortName}(${b.window}):${b.box_high.toFixed(2)}元(${b.status} ${dist}${resTxt})</span>`);
+    const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
+      ? `·${(hm.match_tag || '').includes('强共振') ? '强' : '贴'}${hm.price.toFixed(2)}` : '';
+    pills.push(`<span class="box-pill ${cls}">${shortName}(${b.window}):${b.box_high.toFixed(2)}(${dist}${shortMatch})</span>`);
   });
 
   const vpCls = bb.vol_price_ok ? 'hot' : 'cool';
-  pills.push(`<span class="box-pill ${vpCls}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·量比${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '线上' : '线下'}</span>`);
+  pills.push(`<span class="box-pill ${vpCls}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '↑' : '↓'}</span>`);
 
   row.innerHTML = pills.join('');
 }
