@@ -532,6 +532,20 @@ function renderMemoryBar(sym) {
 }
 
 // ★ 新增：威科夫 × 百分比结构线 核心共振主舞台渲染
+function renderCoreRuler(text) {
+  const el = document.getElementById('core-ruler');
+  if (!el) return;
+  const esc = String(text || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = esc.replace(/(📐\s*MA20角度:[^\s｜]+)/g, (match) => {
+    const isHot = match.includes('≥45°');
+    if (isHot) {
+      return `<span style="display:inline-block;padding:1px 8px;border-radius:6px;background:linear-gradient(90deg,#ef4444,#f59e0b);color:#ffffff;font-weight:800;box-shadow:0 0 8px rgba(239,68,68,0.65);border:1px solid #fde047;">${match}</span>`;
+    }
+    return `<span style="display:inline-block;padding:1px 7px;border-radius:6px;background:rgba(56,189,248,0.18);color:#7dd3fc;font-weight:700;border:1px solid rgba(56,189,248,0.45);">${match}</span>`;
+  });
+  el.innerHTML = html;
+}
+
 function renderConfluenceStage(p) {
   const stage = document.getElementById('confluence-stage');
   const badge = document.getElementById('conf-score-badge');
@@ -745,7 +759,7 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
   else { degEl.style.display = 'none'; }
   document.getElementById('pct-ruler').innerText = p.pct_banner || '';
-  document.getElementById('core-ruler').innerText = p.core_banner || '';
+  renderCoreRuler(p.core_banner || '');
   document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
   const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
   renderConfluenceStage(p);
@@ -1031,7 +1045,7 @@ async function startAnalysis() {
           if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
           else { degEl.style.display = 'none'; }
           document.getElementById('pct-ruler').innerText = p.pct_banner;
-          document.getElementById('core-ruler').innerText = p.core_banner;
+          renderCoreRuler(p.core_banner || '');
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
           const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
           renderConfluenceStage(p);

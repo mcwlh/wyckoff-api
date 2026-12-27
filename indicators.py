@@ -1000,18 +1000,28 @@ def build_unified_core_observation(df: pd.DataFrame) -> Dict[str, Any]:
     nx_pos_label = f"{'线上走牛' if above_nx else '线下偏熊'}({'+' if nx_diff_pct > 0 else ''}{nx_diff_pct}%)"
     jc_info = compute_juece_line(df, 120)
 
+    # MA20角度:=ATAN((MA20/REF(MA20,1)-1)*100)*57.3; DRAWICON(MA20角度>=45,MA20,26)
+    ma20_series = df["close"].astype(float).rolling(20, min_periods=1).mean()
+    ma20_now = float(ma20_series.iloc[-1]) if len(ma20_series) >= 1 else cur_close
+    ma20_prev = float(ma20_series.iloc[-2]) if len(ma20_series) >= 2 else ma20_now
+    ma20_angle = round(math.atan(((ma20_now / ma20_prev) - 1.0) * 100.0) * 57.3, 1) if ma20_prev > 0 else 0.0
+    ma20_hot = ma20_angle >= 45.0
+    ma20_tag = f"📐 MA20角度:{ma20_angle:+.1f}°{'(🚀≥45°)' if ma20_hot else ''}"
+
     ui_core_banner = (
         f"🐂🐻 牛熊线:{nx_price}元({nx_pos_label}) ｜ "
         f"🧭 决策线:{jc_info['juece_price']}元({'站上' if jc_info['is_above'] else '线下'}) ｜ "
         f"🎯 评分:{today_score}分(5日前{five_days_ago_score}) ｜ "
-        f"📊 5量比:{ratio_5}x · 89量比:{ratio_89}x"
+        f"📊 5量比:{ratio_5}x · 89量比:{ratio_89}x ｜ "
+        f"{ma20_tag}"
     )
-    prompt_text = f"牛熊线:{nx_price}元({nx_pos_label}) ｜ 决策线:{jc_info['juece_price']}元({jc_info['signal_str']}) ｜ 均线评分:{today_score}/{five_days_ago_score} ｜ 5均量比:{ratio_5}x, 89均量比:{ratio_89}x"
+    prompt_text = f"牛熊线:{nx_price}元({nx_pos_label}) ｜ 决策线:{jc_info['juece_price']}元({jc_info['signal_str']}) ｜ 均线评分:{today_score}/{five_days_ago_score} ｜ 5均量比:{ratio_5}x, 89均量比:{ratio_89}x ｜ {ma20_tag}"
     return {
         "cur_close": cur_close, "ratio_5": ratio_5, "ratio_89": ratio_89,
         "today_score": today_score, "five_days_ago_score": five_days_ago_score,
         "niuxiong_price": nx_price, "above_niuxiong": above_nx, "niuxiong_pos_label": nx_pos_label,
-        "juece_info": jc_info, "ui_core_banner": ui_core_banner, "prompt_text": prompt_text
+        "juece_info": jc_info, "ma20_angle": ma20_angle, "ma20_hot": ma20_hot,
+        "ui_core_banner": ui_core_banner, "prompt_text": prompt_text
     }
 
 
