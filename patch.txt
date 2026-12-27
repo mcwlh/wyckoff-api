@@ -1,0 +1,70 @@
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  /* 同款胶囊图标徽章：四周期箱体突破 × 百分比价格线 */
+=======
+  /* ★ 手机端全局自适应防溢出修复（v7.9.4.12） */
+  @media (max-width: 780px) {
+    html, body {
+      max-width: 100vw !important;
+      overflow-x: hidden !important;
+    }
+    .app-layout, .main-col, .card {
+      width: 100% !important;
+      max-width: 100% !important;
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+      overflow-x: hidden !important;
+    }
+    /* 顶部「单只研判 / 3只同屏对比」平分宽度不溢出 */
+    .mode-switch, .tab-bar, .mode-tabs {
+      display: flex !important;
+      width: 100% !important;
+      gap: 6px !important;
+    }
+    .mode-switch button, .tab-bar button, .mode-tabs button {
+      flex: 1 1 0 !important;
+      min-width: 0 !important;
+      font-size: 0.82rem !important;
+      padding: 8px 6px !important;
+      white-space: nowrap !important;
+    }
+    /* 输入框、下拉框、按钮全宽自适应 */
+    input, select, textarea {
+      max-width: 100% !important;
+      min-width: 0 !important;
+      box-sizing: border-box !important;
+    }
+    /* 「最近」历史股票标签改为自动换行 */
+    .recent-wrap, .recent-list, .recent-bar, #recent-list {
+      display: flex !important;
+      flex-wrap: wrap !important;
+      gap: 6px !important;
+      max-width: 100% !important;
+    }
+    /* 涨停超大单榜顶部日期标签（当日/近3日/近5日/近10日）均分宽度 */
+    .rank-tabs, .zt-tabs, .board-tabs {
+      display: flex !important;
+      flex-wrap: nowrap !important;
+      width: 100% !important;
+      gap: 4px !important;
+    }
+    .rank-tabs button, .zt-tabs button, .board-tabs button {
+      flex: 1 1 0 !important;
+      min-width: 0 !important;
+      font-size: 0.75rem !important;
+      padding: 6px 2px !important;
+    }
+    /* 四周期箱体胶囊手机端允许自然换行、字号微缩 */
+    .box-badge-row {
+      gap: 5px !important;
+    }
+    .box-pill {
+      font-size: 0.72rem !important;
+      padding: 3px 8px !important;
+      white-space: normal !important;
+      word-break: break-word !important;
+    }
+  }
+
+  /* 同款胶囊图标徽章：四周期箱体突破 × 百分比价格线 */
+>>>>>>> REPLACE
