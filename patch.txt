@@ -1,0 +1,41 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+  if (topRow) {
+    row.querySelectorAll('.box-pill').forEach(p => {
+      p.classList.add('box-pill-merged');
+      topRow.appendChild(p);
+    });
+    row.style.display = 'none';
+  } else {
+    row.style.display = 'flex';
+  }
+}
+=======
+  if (topRow) {
+    row.querySelectorAll('.box-pill').forEach(p => {
+      p.classList.add('box-pill-merged');
+      topRow.appendChild(p);
+    });
+    row.style.display = 'none';
+  } else {
+    row.style.display = 'flex';
+    // 顶部栏若晚一点渲染，自动重试挪上去
+    setTimeout(() => {
+      const retryRow = document.querySelector('.compact-pill-row') || Array.from(document.querySelectorAll('div, section')).find(el => {
+        if (el.id === 'box-badge-row' || el.id === 'confluence-stage') return false;
+        const txt = el.textContent || '';
+        return el.children.length >= 4 && el.children.length <= 15 && txt.includes('牛熊线') && txt.includes('决策线') && txt.includes('净证据分');
+      });
+      if (retryRow) {
+        retryRow.classList.add('compact-pill-row');
+        retryRow.querySelectorAll('.box-pill-merged').forEach(n => n.remove());
+        row.querySelectorAll('.box-pill').forEach(p => {
+          p.classList.add('box-pill-merged');
+          retryRow.appendChild(p);
+        });
+        row.style.display = 'none';
+      }
+    }, 300);
+  }
+}
+>>>>>>> REPLACE
