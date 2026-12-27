@@ -1,0 +1,12 @@
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  .control-grid { display: grid; grid-template-columns: 112px 1fr 138px 110px 100px; gap: 6px; }
+=======
+  .control-grid { display: grid; grid-template-columns: 112px 1fr 138px 108px; gap: 6px; align-items: center; }
+>>>>>>> REPLACE
+<<<FILE: static/style.css>>>
+<<<<<<< SEARCH
+  .snap-bar select { min-height: 28px; padding: 2px 6px; font-size: 0.75rem; width: auto; flex: 1; min-width: 220px; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; }
+=======
+  .snap-bar select { min-height: 28px; padding: 2px 6px; font-size: 0.75rem; width: auto; flex: 1; min-width: 0; background: #0f172a; color: #e2e8f0; border: 1px solid #334155; border-radius: 5px; }
+>>>>>>> REPLACE
