@@ -1,17 +1,26 @@
-<<<FILE: templates/index.html>>>
+<<<FILE: static/app.js>>>
 <<<<<<< SEARCH
-      <!-- ★ 四周期箱体突破(45/120/250/500) × 百分比价格线（同款胶囊图标行） -->
-      <div id="box-badge-row" class="box-badge-row" style="display:none;"></div>
-
-      <div id="chat-stream"></div>
+function renderBoxBreakoutPills(bb) {
+  const row = document.getElementById('box-badge-row');
+  if (!row) return;
+  if (!bb || !bb.ok) {
+    row.style.display = 'flex';
+    row.innerHTML = '<span class="box-pill cool">📦 四期箱体：当前数据暂无箱体字段（请点「开始研判」重新拉取）</span>';
+    return;
+  }
+  row.style.display = 'flex';
 =======
-      <div id="chat-stream"></div>
->>>>>>> REPLACE
-<<<<<<< SEARCH
-      <section id="confluence-stage" class="confluence-stage" style="display:none;">
-=======
-      <!-- ★ 四周期箱体突破(45/120/250/500) × 百分比价格线（同款胶囊图标行） -->
-      <div id="box-badge-row" class="box-badge-row" style="display:none;"></div>
-
-      <section id="confluence-stage" class="confluence-stage" style="display:none;">
+function renderBoxBreakoutPills(bb) {
+  const row = document.getElementById('box-badge-row');
+  if (!row) return;
+  const conf = document.getElementById('confluence-stage');
+  if (conf && conf.parentNode && row.nextElementSibling !== conf) {
+    conf.parentNode.insertBefore(row, conf);
+  }
+  if (!bb || !bb.ok) {
+    row.style.display = 'flex';
+    row.innerHTML = '<span class="box-pill cool">📦 四期箱体：当前数据暂无箱体字段（请点「开始研判」重新拉取）</span>';
+    return;
+  }
+  row.style.display = 'flex';
 >>>>>>> REPLACE
