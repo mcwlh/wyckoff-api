@@ -40,3 +40,4 @@
         "quant_tables_html": data["quant_tables_html"],
         "init_prompt": init_prompt, "analysis": ans, "elapsed_sec": round(time.time() - t0, 1)
 >>>>>>> REPLACE
+ 
