@@ -170,15 +170,6 @@
             "alignment": align
         })
 >>>>>>> REPLACE
-<<<FILE: indicators.py>>>
-<<<<<<< SEARCH
-        "levels": levels_ui
-    }
-```[cite: 3]
-=======
-        "levels": levels_ui
-    }
->>>>>>> REPLACE
 <<<FILE: data_fetcher.py>>>
 <<<<<<< SEARCH
 INDEX_BENCHMARK_CACHE: Dict[str, tuple] = {}
@@ -216,9 +207,9 @@ def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dic
 
     # 1. 主用：腾讯 5 日分时接口
     try:
-        url = "[https://web.ifzq.gtimg.cn/appstock/app/day/query](https://web.ifzq.gtimg.cn/appstock/app/day/query)"
+        url = "https://web.ifzq.gtimg.cn/appstock/app/day/query"
         params = {"code": sina_code}
-        headers = {"User-Agent": "Mozilla/5.0", "Referer": "[https://gu.qq.com/](https://gu.qq.com/)"}
+        headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"}
         resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=2.0).json()
         days_node = ((resp.get("data") or {}).get(sina_code) or {}).get("data") or []
         for day_item in days_node:
@@ -254,7 +245,7 @@ def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dic
         try:
             code_num, suffix = ts_code.split(".")
             secid = f"1.{code_num}" if suffix == "SH" else f"0.{code_num}"
-            url = "[https://push2his.eastmoney.com/api/qt/stock/trends2/get](https://push2his.eastmoney.com/api/qt/stock/trends2/get)"
+            url = "https://push2his.eastmoney.com/api/qt/stock/trends2/get"
             params = {
                 "secid": secid,
                 "fields1": "f1,f2,f3,f4,f5,f6,f7,f8,f9,f10,f11,f12,f13",
@@ -262,7 +253,7 @@ def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dic
                 "ndays": "5",
                 "iscr": "0",
             }
-            headers = {"User-Agent": "Mozilla/5.0", "Referer": "[https://quote.eastmoney.com/](https://quote.eastmoney.com/)"}
+            headers = {"User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"}
             resp = HTTP_SESSION.get(url, params=params, headers=headers, timeout=2.0).json()
             trends = (resp.get("data") or {}).get("trends") or []
             for item in trends:
@@ -270,7 +261,7 @@ def fetch_recent_intraday_extrema(ts_code: str, sina_code: str) -> Dict[str, Dic
                 if len(parts) >= 4:
                     dt_str = parts[0]  # "YYYY-MM-DD HH:MM"
                     d_str = dt_str[:10].replace("-", "")
-                    t_fmt = dt_str
+                    t_fmt = dt_str[11:16]
                     try:
                         p = float(parts[2])
                     except ValueError:
