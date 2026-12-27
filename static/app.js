@@ -813,14 +813,6 @@ function loadSnapshotFromSelect() {
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
 
-function toggleSidePanel() {
-  const layout = document.querySelector('.app-layout');
-  const btn = document.getElementById('toggle-side-btn');
-  if (!layout || !btn) return;
-  const collapsed = layout.classList.toggle('side-collapsed');
-  btn.innerText = collapsed ? '显示涨停榜' : '隐藏涨停榜';
-}
-
 function md2html(md) {
   if (!md) return '';
   return md.trim()

@@ -4,7 +4,7 @@ from typing import List, Dict, Any, Optional
 import pandas as pd
 import numpy as np
 
-MODE_LABELS = {"emotion": "强势情绪模式", "steady": "稳健波段模式"}
+MODE_LABELS = {"emotion": "强势情绪模式"}
 
 PCT_LEVEL_SPECS = [
     (1.000, "0%(波谷低价基准)"), (1.035, "+3.5%(03％首道突破)"), (1.160, "+16%(16％台阶)"),
