@@ -570,8 +570,31 @@ function renderCoreRuler(text) {
   }).join('');
 }
 
+function cleanAndFlattenLayout() {
+  // 1. 所有量化证据折叠块改为默认展开，去掉下拉感
+  document.querySelectorAll('details').forEach(d => {
+    const sumText = (d.querySelector('summary')?.textContent || '');
+    if (sumText.includes('其余量化证据卡') || sumText.includes('量化证据')) {
+      d.setAttribute('open', 'open');
+      d.classList.add('quant-fold');
+    }
+  });
+  // 2. 自动隐藏下方与顶部共振舞台重复的「威科夫×台阶共振」「威科夫区间事件链」旧卡片
+  const dupTitles = ['威科夫×台阶共振', '威科夫区间事件链'];
+  document.querySelectorAll('.quant-card, .evidence-card, .card, table, section, div').forEach(el => {
+    if (el.id === 'confluence-stage' || el.closest('#confluence-stage')) return;
+    if (el.children.length > 0 && el.children.length <= 4) {
+      const head = (el.firstElementChild?.textContent || '').trim();
+      if (dupTitles.some(t => head.includes(t) && head.length < 30)) {
+        el.classList.add('dup-wyckoff-hidden');
+      }
+    }
+  });
+}
+
 function renderConfluenceStage(p) {
   try { renderBoxBreakoutPills(p && p.box_breakout); } catch (e) { console.error(e); }
+  try { setTimeout(cleanAndFlattenLayout, 50); } catch (e) { console.error(e); }
   const stage = document.getElementById('confluence-stage');
   const badge = document.getElementById('conf-score-badge');
   const hint = document.getElementById('conf-range-hint');

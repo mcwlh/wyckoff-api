@@ -285,6 +285,20 @@
     }
   }
 
+  /* ★ 版面重构：去除重复威科夫卡片 & 去掉其余量化证据卡下拉折叠按钮 */
+  .details-toggle, .evidence-details summary, details.quant-fold > summary {
+    display: none !important;
+  }
+  details.quant-fold, .evidence-details {
+    border: none !important;
+    padding: 0 !important;
+    background: transparent !important;
+  }
+  /* 隐藏与顶部「威科夫 × 百分比结构线」重叠的旧子卡 */
+  .dup-wyckoff-hidden {
+    display: none !important;
+  }
+
   /* 同款胶囊图标徽章：四周期箱体突破 × 百分比价格线 */
   .box-badge-row {
     display: flex; flex-wrap: wrap; gap: 6px;
