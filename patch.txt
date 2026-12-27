@@ -1,0 +1,9 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+function renderConfluenceStage(p) {
+  const stage = document.getElementById('confluence-stage');
+=======
+function renderConfluenceStage(p) {
+  try { renderBoxBreakoutPills(p && p.box_breakout); } catch (e) { console.error(e); }
+  const stage = document.getElementById('confluence-stage');
+>>>>>>> REPLACE
