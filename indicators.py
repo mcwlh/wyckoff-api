@@ -1085,3 +1085,104 @@ def build_confluence_payload(
         "levels": levels_ui
     }
 
+
+def compute_multi_horizon_hitrate(
+    df: pd.DataFrame,
+    horizons: Optional[List[int]] = None,
+    lookback: int = 120
+) -> Dict[str, Any]:
+    """
+    独立模块：检测近 lookback 个交易日内，威科夫信号在多个窗口（5/10/20/30/60日）的历史命中率。
+    口径（大白话）：
+      - 看多信号（假跌破探底 / 放量突破 / 缩量回踩）：N日内收盘价高于触发日收盘价，或期间最高涨幅 >= +3%
+      - 看空信号（冲高回落 / 放量破位）：N日内收盘价低于触发日收盘价，或期间最大跌幅 <= -3%
+    """
+    if horizons is None:
+        horizons = [5, 10, 20, 30, 60]
+    if df is None or len(df) < 50:
+        return {"ok": False, "horizons": horizons, "rows": [], "summary": "K线样本不足，暂无法统计多周期命中率"}
+
+    work = df.tail(max(lookback + 65, 180)).reset_index(drop=True)
+    n = len(work)
+    closes = work["close"].astype(float).values
+    highs = work["high"].astype(float).values
+    lows = work["low"].astype(float).values
+    opens = work["open"].astype(float).values
+    vols = work["vol"].astype(float).values
+    pcts = work["pct_chg"].astype(float).values if "pct_chg" in work.columns else np.zeros(n)
+
+    # 预计算 20 日均量与过去 45 日滚动区间
+    vol_ma20 = pd.Series(vols).rolling(20, min_periods=5).mean().values
+    signals = []
+    start_idx = max(45, n - lookback)
+
+    for i in range(start_idx, n):
+        tr_low = float(np.min(lows[i - 45:i]))
+        tr_high = float(np.max(highs[i - 45:i]))
+        tr_mid = (tr_low + tr_high) / 2.0
+        o, h, l, c, v, pct = opens[i], highs[i], lows[i], closes[i], vols[i], pcts[i]
+        vr = v / max(1.0, float(vol_ma20[i])) if not np.isnan(vol_ma20[i]) else 1.0
+        up_sh = (h - max(o, c)) / max(0.01, c) * 100.0
+        lo_sh = (min(o, c) - l) / max(0.01, c) * 100.0
+
+        sig = None
+        if l < tr_low * 0.998 and c >= tr_low and lo_sh >= 1.2:
+            sig = ("假跌破探底", "bull")
+        elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
+            sig = ("放量突破", "bull")
+        elif h > tr_high * 1.002 and c < tr_high and (up_sh >= 1.8 or c < o) and vr >= 1.1:
+            sig = ("冲高回落", "bear")
+        elif c < tr_low * 0.99 and pct <= -2.0 and vr >= 1.15:
+            sig = ("放量破位", "bear")
+        elif l <= tr_mid and c >= tr_low and vr <= 0.78 and pct > -1.0:
+            sig = ("缩量回踩", "bull")
+
+        if sig is not None:
+            signals.append((i, sig[0], sig[1], c))
+
+    rows = []
+    for hz in horizons:
+        total = 0
+        hits = 0
+        by_type: Dict[str, List[int]] = {}
+        for idx, name_cn, direction, entry_c in signals:
+            if idx + hz >= n or entry_c <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_h = highs[idx + 1: idx + hz + 1]
+            fut_l = lows[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            end_ret = (fut_c[-1] - entry_c) / entry_c * 100.0
+            max_up = (np.max(fut_h) - entry_c) / entry_c * 100.0
+            max_dn = (np.min(fut_l) - entry_c) / entry_c * 100.0
+
+            is_hit = (end_ret > 0 or max_up >= 3.0) if direction == "bull" else (end_ret < 0 or max_dn <= -3.0)
+            total += 1
+            if is_hit:
+                hits += 1
+            slot = by_type.setdefault(name_cn, [0, 0])
+            slot[1] += 1
+            if is_hit:
+                slot[0] += 1
+
+        rate = round(hits / total * 100.0, 1) if total > 0 else 0.0
+        detail_parts = [f"{k} {v[0]}/{v[1]}({round(v[0]/v[1]*100)}%)" for k, v in by_type.items() if v[1] > 0]
+        rows.append({
+            "horizon": hz,
+            "label": f"{hz}日",
+            "hits": hits,
+            "total": total,
+            "rate": rate,
+            "detail": " · ".join(detail_parts) if detail_parts else "无完整样本"
+        })
+
+    return {
+        "ok": True,
+        "lookback": lookback,
+        "horizons": horizons,
+        "signal_count": len(signals),
+        "rows": rows,
+        "summary": " ｜ ".join([f"{r['label']}:{r['rate']:.1f}%({r['hits']}/{r['total']})" for r in rows if r["total"] > 0]) or "样本不足"
+    }
+

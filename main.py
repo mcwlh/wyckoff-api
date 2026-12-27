@@ -24,7 +24,7 @@ from indicators import (
     compute_synthesis_engine, compute_backtest_recap, compute_recent_winrate_fast,
     compute_relative_strength, compute_pct_levels, compute_ma_trend_score,
     compute_niuxiong_line, build_unified_core_observation, compute_zt_zb_stats,
-    build_confluence_payload
+    build_confluence_payload, compute_multi_horizon_hitrate
 )
 from llm_service import (
     LLM_MODEL, LLM_FALLBACK_MODEL, CONCISE_SYNTHESIS_PROMPT,
@@ -277,6 +277,8 @@ def get_wyckoff_data(
                 elif pt == "收盘价":
                     p["intraday_time"] = "15:00"
     confluence_data = build_confluence_payload(wyckoff, pct_info, syn)
+    if freq == "d":
+        confluence_data["hitrate"] = compute_multi_horizon_hitrate(df, horizons=[5, 10, 20, 30, 60], lookback=120)
     recaps = compute_backtest_recap(df, freq=freq, anchor_input=anchor.strip(), mode=mode)
 
     quant_tables_html = render_modular_evidence_html(wyckoff, dow, wave, obv, syn, pct_info, core_obs, recaps, winrate_info, rs_info, leader)

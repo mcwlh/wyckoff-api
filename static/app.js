@@ -575,6 +575,24 @@ function renderConfluenceStage(p) {
     } else {
       pctBody.innerHTML = `<div style="color:#94a3b8;">${p.pct_banner || '暂无百分比结构线数据'}</div>`;
     }
+
+    // 多周期信号命中率独立栏（5/10/20/30/60日）
+    let hrBox = document.getElementById('hitrate-multi-box');
+    if (cd.hitrate && cd.hitrate.ok && Array.isArray(cd.hitrate.rows)) {
+      if (!hrBox) {
+        hrBox = document.createElement('div');
+        hrBox.id = 'hitrate-multi-box';
+        hrBox.style.cssText = 'margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(15,23,42,0.55);border:1px solid rgba(56,189,248,0.22);font-size:12px;line-height:1.6;';
+        stage.appendChild(hrBox);
+      }
+      const pills = cd.hitrate.rows.map(r => {
+        const clr = r.total === 0 ? '#64748b' : (r.rate >= 60 ? '#34d399' : (r.rate >= 45 ? '#fbbf24' : '#f87171'));
+        return `<span title="${r.detail}" style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:6px;background:rgba(30,41,59,0.85);color:${clr};font-weight:600;">${r.label}: ${r.total > 0 ? r.rate.toFixed(1) + '%' : '--'} (${r.hits}/${r.total})</span>`;
+      }).join('');
+      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:4px;">📊 近${cd.hitrate.lookback}日信号命中率（悬停看各信号明细）</div><div>${pills}</div>`;
+    } else if (hrBox) {
+      hrBox.remove();
+    }
     return;
   }
 
