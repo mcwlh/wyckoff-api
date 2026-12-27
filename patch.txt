@@ -1,0 +1,157 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+        badge = f"卡位 {lv_short} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+        lv_events_map.setdefault(lv_price, []).append(f"{ev_date[5:]} {ev_code}({diff_pct:+.1f}%)")
+
+        pairs.append({
+            "date": ev_date, "type": ev_type, "code": ev_code,
+            "ev_price": ev_price, "price_type": price_type,
+            "lv_label": lv_label, "lv_short": lv_short,
+            "lv_price": lv_price, "diff_pct": diff_pct,
+            "match_tag": match_tag, "match_level": match_level,
+            "conf_state": conf_state, "badge": badge,
+            "summary": f"{ev_date} {ev_code}({price_type} {ev_price:.2f}) ↔ {lv_short}({lv_price:.2f}, {diff_pct:+.2f}%·{match_tag})"
+        })
+
+    codes = [p["code"] for p in pairs]
+    if "Spring" in codes and "SOS" in codes and codes.index("SOS") > codes.index("Spring"):
+        pattern = "吸筹完成→台阶突破(Spring+SOS)"
+    elif "SOS" in codes and "ST" in codes and codes.index("ST") > codes.index("SOS"):
+        pattern = "突破回踩确认(SOS+LPS)"
+    elif "UT" in codes and "SOW" in codes and codes.index("SOW") > codes.index("UT"):
+        pattern = "派发破位确认(UT+SOW)"
+    elif "Spring" in codes and "ST" in codes:
+        pattern = "底部夯实吸筹(Spring+ST)"
+    elif pairs:
+        pattern = f"单事件主导({pairs[-1]['code']}·{pairs[-1]['match_tag']})"
+    else:
+        pattern = "区间常规换手"
+=======
+        code_cn_map = {
+            "Spring": "假跌破探底",
+            "SOS": "放量突破",
+            "UT": "冲高回落",
+            "SOW": "放量破位",
+            "ST": "缩量回踩",
+            "LPS": "缩量回踩",
+        }
+        ev_cn = code_cn_map.get(ev_code, ev_code)
+
+        badge = f"卡位 {lv_short} {lv_price:.2f}({diff_pct:+.2f}%·{match_tag})"
+        lv_events_map.setdefault(lv_price, []).append(f"{ev_date} {ev_cn}({diff_pct:+.1f}%)")
+
+        pairs.append({
+            "date": ev_date, "type": ev_type, "code": ev_code, "code_cn": ev_cn,
+            "ev_price": ev_price, "price_type": price_type,
+            "lv_label": lv_label, "lv_short": lv_short,
+            "lv_price": lv_price, "diff_pct": diff_pct,
+            "match_tag": match_tag, "match_level": match_level,
+            "conf_state": conf_state, "badge": badge,
+            "summary": f"{ev_date} {ev_cn}({price_type} {ev_price:.2f}) ↔ {lv_short}({lv_price:.2f}, {diff_pct:+.2f}%·{match_tag})"
+        })
+
+    codes = [p["code"] for p in pairs]
+    if "Spring" in codes and "SOS" in codes and codes.index("SOS") > codes.index("Spring"):
+        pattern = "洗盘结束→向上突破"
+    elif "SOS" in codes and "ST" in codes and codes.index("ST") > codes.index("SOS"):
+        pattern = "突破后回踩站稳"
+    elif "UT" in codes and "SOW" in codes and codes.index("SOW") > codes.index("UT"):
+        pattern = "冲高见顶→破位下跌"
+    elif "Spring" in codes and "ST" in codes:
+        pattern = "反复探底→底部夯实"
+    elif pairs:
+        pattern = f"单信号主导({pairs[-1].get('code_cn', pairs[-1]['code'])}·{pairs[-1]['match_tag']})"
+    else:
+        pattern = "区间内正常波动"
+>>>>>>> REPLACE
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+        tr_tags = []
+        if tr_high > 0 and abs(tr_high - lp) / lp <= 0.03:
+            tr_tags.append("TR上沿")
+        if tr_low > 0 and abs(tr_low - lp) / lp <= 0.03:
+            tr_tags.append("TR下沿")
+=======
+        tr_tags = []
+        if tr_high > 0 and abs(tr_high - lp) / lp <= 0.03:
+            tr_tags.append("区间上沿")
+        if tr_low > 0 and abs(tr_low - lp) / lp <= 0.03:
+            tr_tags.append("区间下沿")
+>>>>>>> REPLACE
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+    events_ui = []
+    for p in pairs:
+        m_lvl = p.get("match_level", "far")
+        align = "STRONG_MATCH" if m_lvl == "exact" else ("MATCH" if m_lvl == "valid" else "NORMAL")
+        pt = p.get("price_type", "收盘价")
+        it = p.get("intraday_time", "")
+        time_tag = f" {it}" if it else ""
+        events_ui.append({
+            "event": f"{p.get('date', '')}{time_tag} {p.get('code', '')} ({pt} {p.get('ev_price', 0):.2f}元)",
+            "associated_zone": f"{p.get('lv_short', '')} {p.get('lv_price', 0):.2f}元 ({p.get('diff_pct', 0):+.2f}%·{p.get('match_tag', '')})",
+            "alignment": align
+        })
+
+    levels_ui = []
+    for lv in ladder_view:
+        evs = lv.get("events", [])
+        tr_tags = lv.get("tr_tags", [])
+        role_icon = "🔴" if lv.get("role") == "压力" else "🟢"
+        tag_str = f" [{'/'.join(tr_tags)}]" if tr_tags else ""
+        levels_ui.append({
+            "name": f"{role_icon} {lv.get('label', '')}{tag_str}",
+            "price": float(lv.get("price", 0.0)),
+            "hit_count": len(evs)
+        })
+
+    return {
+        "score": f"{conf.get('score', 0):+d}",
+        "summary_tag": conf.get("tag", "中性"),
+        "range_hint": f"TR[{wyckoff.get('tr_low', 0):.2f}~{wyckoff.get('tr_high', 0):.2f}] · {conf.get('pattern', '')}",
+        "events": events_ui,
+        "levels": levels_ui
+    }
+=======
+    events_ui = []
+    lv_times_map: Dict[float, List[str]] = {}
+    for p in pairs:
+        m_lvl = p.get("match_level", "far")
+        align = "STRONG_MATCH" if m_lvl == "exact" else ("MATCH" if m_lvl == "valid" else "NORMAL")
+        pt = p.get("price_type", "收盘价")
+        it = p.get("intraday_time", "")
+        time_tag = f" {it}" if it else ""
+        ev_cn = p.get("code_cn", p.get("code", ""))
+        events_ui.append({
+            "event": f"{p.get('date', '')}{time_tag} {ev_cn} ({pt} {p.get('ev_price', 0):.2f}元)",
+            "associated_zone": f"{p.get('lv_short', '')} {p.get('lv_price', 0):.2f}元 ({p.get('diff_pct', 0):+.2f}%·{p.get('match_tag', '')})",
+            "alignment": align
+        })
+        lv_p = float(p.get("lv_price", 0.0))
+        d_str = p.get("date", "")
+        if d_str:
+            lv_times_map.setdefault(lv_p, []).append(f"{d_str}{time_tag}")
+
+    levels_ui = []
+    for lv in ladder_view:
+        evs = lv.get("events", [])
+        tr_tags = lv.get("tr_tags", [])
+        role_icon = "🔴" if lv.get("role") == "压力" else "🟢"
+        tag_str = f" [{'/'.join(tr_tags)}]" if tr_tags else ""
+        lp = float(lv.get("price", 0.0))
+        t_list = lv_times_map.get(lp, [])
+        t_suffix = f" · {'/'.join(t_list)}" if t_list else ""
+        levels_ui.append({
+            "name": f"{role_icon} {lv.get('label', '')}{tag_str}{t_suffix}",
+            "price": lp,
+            "hit_count": len(evs)
+        })
+
+    return {
+        "score": f"{conf.get('score', 0):+d}",
+        "summary_tag": conf.get("tag", "中性"),
+        "range_hint": f"震荡区间[{wyckoff.get('tr_low', 0):.2f}~{wyckoff.get('tr_high', 0):.2f}] · {conf.get('pattern', '')}",
+        "events": events_ui,
+        "levels": levels_ui
+    }
+>>>>>>> REPLACE
