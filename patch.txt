@@ -1,0 +1,73 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+window.onload = () => {
+  const c = localStorage.getItem('wyckoff_code');
+  if (c) document.getElementById('code').value = c;
+  renderHist();
+  renderSnapshotSelect();
+  loadZTRank(1);
+  startRankCountdownTicker();
+};
+=======
+function getEffectiveCode() {
+  const el = document.getElementById('code');
+  const v = el ? el.value.trim() : '';
+  if (v) {
+    localStorage.setItem('wyckoff_code', v);
+    return v;
+  }
+  const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+  if (saved && el) el.value = saved;
+  return saved;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const el = document.getElementById('code');
+  if (el) {
+    const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (saved) el.value = saved;
+    el.addEventListener('input', () => {
+      const v = el.value.trim();
+      if (v) localStorage.setItem('wyckoff_code', v);
+    });
+  }
+});
+
+window.onload = () => {
+  getEffectiveCode();
+  renderHist();
+  renderSnapshotSelect();
+  loadZTRank(1);
+  startRankCountdownTicker();
+};
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+  const code = document.getElementById('code').value.trim();
+  if (!symbol) return alert('请输入股票代码');
+  if (code) localStorage.setItem('wyckoff_code', code);
+=======
+  const code = getEffectiveCode();
+  if (!symbol) return alert('请输入股票代码');
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+        anchor: currentAnchor, code: document.getElementById('code').value.trim(),
+=======
+        anchor: currentAnchor, code: getEffectiveCode(),
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+  const code = (document.getElementById('code') && document.getElementById('code').value.trim()) || '';
+=======
+  const code = getEffectiveCode();
+>>>>>>> REPLACE
+<<<FILE: static/CHANGELOG.md>>>
+<<<<<<< SEARCH
+# 更新日志
+=======
+# 更新日志
+
+### 2026-12-31
+- **修复访问密码每次研判需重复输入的问题（`static/app.js`）**
+  - 新增 `getEffectiveCode()` 统一读取密码：优先取输入框值并实时同步至 `localStorage`，输入框为空时自动从本地缓存回填。
+  - 在 `DOMContentLoaded` 阶段即恢复已保存的密码，并绑定 `input` 事件实时持久化，避免等待 `window.onload` 或页面元素重绘导致密码丢失。
+  - 统一改造研判（`startAnalysis`）、追问（`sendFollowup`）、3只对比（`startCompare`）三处请求参数，彻底杜绝因输入框未及时填充导致的 `401 访问密码错误或未填写` 报错。
+>>>>>>> REPLACE
