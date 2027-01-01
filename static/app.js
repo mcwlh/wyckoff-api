@@ -1034,6 +1034,9 @@ document.addEventListener('DOMContentLoaded', () => {
 window.onload = () => {
   getEffectiveCode();
   setTimeout(getEffectiveCode, 300);
+  const lastSym = localStorage.getItem('wyckoff_last_symbol');
+  const symEl = document.getElementById('symbol');
+  if (lastSym && symEl) symEl.value = lastSym;
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
@@ -1234,6 +1237,12 @@ async function startAnalysis() {
         const p = JSON.parse(blk.trim().slice(5));
         if (p.type === 'meta') {
           meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
+          const pureCode = String(p.symbol || '').split('.')[0];
+          if (pureCode) {
+            localStorage.setItem('wyckoff_last_symbol', pureCode);
+            const symEl = document.getElementById('symbol');
+            if (symEl) symEl.value = pureCode;
+          }
           document.getElementById('status-wrap').style.display = 'block';
           const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
             ? Number(p.latest_pct) : null;
