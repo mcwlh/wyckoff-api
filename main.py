@@ -31,8 +31,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.9.4.36"
-CACHE_VER = "v79436"
+APP_VERSION = "7.9.4.28"
+CACHE_VER = "v79428"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -347,9 +347,12 @@ def _build_ctx(req: AnalyzeReq) -> tuple:
 【多空情景】多:{syn['bull_scenario']} ｜ 空:{syn['bear_scenario']} ｜ 失效:{syn['invalidation']}
 用户关注：{req.question or '请给出精炼卡位审计与买卖执行要点'}
 
-请严格遵守系统指令中的三段式风控对抗规范输出。"""
+【极简输出要求】严格控制在 150–220 字，禁止画表格、禁止复述指标长串，只输出以下 3 行：
+1. **结论与仓位**：一句话给出当前定性与仓位动作（观望/轻仓试探/持有/减仓）。
+2. **关键价位**：突破确认价 / 低吸支撑位 / 失效止损位（必须注明对应指标角色，严禁把高于现价写成支撑）。
+3. **一句话理由**：点明最核心的矛盾或共振依据。"""
     msgs = [
-        {"role": "system", "content": CONCISE_SYNTHESIS_PROMPT},
+        {"role": "system", "content": "你是A股强势情绪与量化风控操盘手。页面已渲染全部模块化证据卡，你只输出150-220字极简三段式实战裁决（结论+关键价位+一句话理由），不画表格、不废话。"},
         {"role": "user", "content": init_prompt}
     ]
     return data, init_prompt, msgs
@@ -383,7 +386,7 @@ def analyze_stock_stream(req: AnalyzeReq):
         llm_t0 = time.time()
         ttft_sec = None
         try:
-            for chunk in stream_llm(msgs, max_tokens=600):
+            for chunk in stream_llm(msgs, max_tokens=320):
                 if ttft_sec is None:
                     ttft_sec = round(time.time() - llm_t0, 2)
                 tok = chunk["content"]
@@ -407,7 +410,7 @@ def analyze_stock(req: AnalyzeReq):
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
     data, init_prompt, msgs = _build_ctx(req)
     lb = data["latest_bar"]
-    ans = call_llm(msgs, max_tokens=600)
+    ans = call_llm(msgs, max_tokens=320)
     return {
         "symbol": data["symbol"], "display_title": data["display_title"], "freq": req.freq,
         "mode": data["mode"], "mode_label": data["mode_label"], "leader": data["leader"],
