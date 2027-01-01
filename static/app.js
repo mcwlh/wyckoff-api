@@ -1001,9 +1001,32 @@ function clearView() {
   stopProgress(true);
 }
 
+function getEffectiveCode() {
+  const el = document.getElementById('code');
+  const v = el ? el.value.trim() : '';
+  if (v) {
+    localStorage.setItem('wyckoff_code', v);
+    return v;
+  }
+  const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+  if (saved && el) el.value = saved;
+  return saved;
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  const el = document.getElementById('code');
+  if (el) {
+    const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (saved) el.value = saved;
+    el.addEventListener('input', () => {
+      const v = el.value.trim();
+      if (v) localStorage.setItem('wyckoff_code', v);
+    });
+  }
+});
+
 window.onload = () => {
-  const c = localStorage.getItem('wyckoff_code');
-  if (c) document.getElementById('code').value = c;
+  getEffectiveCode();
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
@@ -1153,9 +1176,8 @@ async function startAnalysis() {
   const questionEl = document.getElementById('question');
   const anchor = anchorEl ? anchorEl.value.trim() : '';
   const question = questionEl ? questionEl.value.trim() : '';
-  const code = document.getElementById('code').value.trim();
+  const code = getEffectiveCode();
   if (!symbol) return alert('请输入股票代码');
-  if (code) localStorage.setItem('wyckoff_code', code);
 
   const memory_summary = getStockMemorySummary(normKeyLocal(symbol));
   const btn = document.getElementById('btn');
@@ -1275,7 +1297,7 @@ async function sendFollowup() {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
-        anchor: currentAnchor, code: document.getElementById('code').value.trim(),
+        anchor: currentAnchor, code: getEffectiveCode(),
         em_ff_summary: currentEmFFSummary,
         messages: chatHistory
       })
@@ -1330,7 +1352,7 @@ async function startCompare() {
   const freq = tf[0] || 'd';
   const days = Number(tf[1] || 120);
   const mode = (document.getElementById('mode') && document.getElementById('mode').value) || 'emotion';
-  const code = (document.getElementById('code') && document.getElementById('code').value.trim()) || '';
+  const code = getEffectiveCode();
 
   const btn = document.getElementById('cmp-btn');
   const banner = document.getElementById('cmp-winner-banner');
