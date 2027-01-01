@@ -1006,10 +1006,15 @@ function getEffectiveCode() {
   const v = el ? el.value.trim() : '';
   if (v) {
     localStorage.setItem('wyckoff_code', v);
+    if (el) el.placeholder = '已记住密码';
     return v;
   }
   const saved = (localStorage.getItem('wyckoff_code') || '').trim();
-  if (saved && el) el.value = saved;
+  if (saved && el) {
+    el.type = 'text';
+    el.value = saved;
+    el.placeholder = '已记住密码';
+  }
   return saved;
 }
 
