@@ -1,0 +1,40 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+window.onload = () => {
+  getEffectiveCode();
+  setTimeout(getEffectiveCode, 300);
+  const sel = document.getElementById('rank-auto-interval');
+  if (sel) sel.value = '0';
+  renderHist();
+  renderSnapshotSelect();
+  loadZTRank(1);
+  startRankCountdownTicker();
+};
+=======
+window.onload = () => {
+  getEffectiveCode();
+  setTimeout(getEffectiveCode, 300);
+  const lastSym = localStorage.getItem('wyckoff_last_symbol');
+  const symEl = document.getElementById('symbol');
+  if (lastSym && symEl) symEl.value = lastSym;
+  const sel = document.getElementById('rank-auto-interval');
+  if (sel) sel.value = '0';
+  renderHist();
+  renderSnapshotSelect();
+  loadZTRank(1);
+  startRankCountdownTicker();
+};
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+        if (p.type === 'meta') {
+          meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
+=======
+        if (p.type === 'meta') {
+          meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
+          const pureCode = String(p.symbol || '').split('.')[0];
+          if (pureCode) {
+            localStorage.setItem('wyckoff_last_symbol', pureCode);
+            const symEl = document.getElementById('symbol');
+            if (symEl) symEl.value = pureCode;
+          }
+>>>>>>> REPLACE
