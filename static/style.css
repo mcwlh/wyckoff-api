@@ -376,4 +376,17 @@
     font-size: 0.68rem !important;
   }
 
+  /* ★ 强制确保 LLM 风控对抗卡正文始终可见 */
+  .llm-panel, .llm-panel .msg-body, #llm-target {
+    display: block !important;
+    visibility: visible !important;
+    opacity: 1 !important;
+    color: #e2e8f0 !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    line-height: 1.55 !important;
+    font-size: 0.84rem !important;
+  }
+
 
