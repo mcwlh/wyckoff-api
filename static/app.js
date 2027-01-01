@@ -671,17 +671,8 @@ function renderConfluenceStage(p) {
     }
     if (hint) hint.innerText = cd.range_hint || `${p.latest_date || ''} · 现价 ${Number(p.latest_close || 0).toFixed(2)}元`;
 
-    if (Array.isArray(cd.events) && cd.events.length) {
-      wyckoffBody.innerHTML = cd.events.map(ev => {
-        const alignTag = ev.alignment === 'STRONG_MATCH'
-          ? `<span style="color:#34d399;font-weight:700;">[强共振]</span>`
-          : (ev.alignment === 'MATCH' ? `<span style="color:#38bdf8;">[命中]</span>` : '');
-        const zoneTxt = ev.associated_zone ? ` → <b>${ev.associated_zone}</b>` : '';
-        return `<div style="margin-bottom:4px;">• <span style="color:#f8fafc;">${ev.event || ev.label}</span>${zoneTxt} ${alignTag}</div>`;
-      }).join('');
-    } else {
-      wyckoffBody.innerHTML = `<div style="color:#94a3b8;">${p.core_banner || '暂未检测到显著威科夫事件'}</div>`;
-    }
+    wyckoffBody.innerHTML = '';
+    if (wyckoffBody.parentElement) wyckoffBody.parentElement.style.display = 'none';
 
     if (Array.isArray(cd.levels) && cd.levels.length) {
       pctBody.innerHTML = cd.levels.map(lv => {
