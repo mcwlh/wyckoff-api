@@ -1131,7 +1131,12 @@ async function startAnalysis() {
   const questionEl = document.getElementById('question');
   const anchor = anchorEl ? anchorEl.value.trim() : '';
   const question = questionEl ? questionEl.value.trim() : '';
-  const code = document.getElementById('code').value.trim();
+  const codeEl = document.getElementById('code');
+  let code = codeEl ? codeEl.value.trim() : '';
+  if (!code) {
+    code = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (code && codeEl) codeEl.value = code;
+  }
   if (!symbol) return alert('请输入股票代码');
   if (code) localStorage.setItem('wyckoff_code', code);
 
@@ -1253,7 +1258,7 @@ async function sendFollowup() {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
-        anchor: currentAnchor, code: document.getElementById('code').value.trim(),
+        anchor: currentAnchor, code: (document.getElementById('code').value.trim() || localStorage.getItem('wyckoff_code') || '').trim(),
         em_ff_summary: currentEmFFSummary,
         messages: chatHistory
       })
@@ -1308,7 +1313,7 @@ async function startCompare() {
   const freq = tf[0] || 'd';
   const days = Number(tf[1] || 120);
   const mode = (document.getElementById('mode') && document.getElementById('mode').value) || 'emotion';
-  const code = (document.getElementById('code') && document.getElementById('code').value.trim()) || '';
+  const code = ((document.getElementById('code') && document.getElementById('code').value.trim()) || localStorage.getItem('wyckoff_code') || '').trim();
 
   const btn = document.getElementById('cmp-btn');
   const banner = document.getElementById('cmp-winner-banner');
