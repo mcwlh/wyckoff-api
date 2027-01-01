@@ -1,0 +1,35 @@
+<<<FILE: main.py>>>
+<<<<<<< SEARCH
+【极简输出要求】严格控制在 150–220 字，禁止画表格、禁止复述指标长串，只输出以下 3 行：
+1. **结论与仓位**：一句话给出当前定性与仓位动作（观望/轻仓试探/持有/减仓）。
+2. **关键价位**：突破确认价 / 低吸支撑位 / 失效止损位（必须注明对应指标角色，严禁把高于现价写成支撑）。
+3. **一句话理由**：点明最核心的矛盾或共振依据。"""
+    msgs = [
+        {"role": "system", "content": "你是A股强势情绪与量化风控操盘手。页面已渲染全部模块化证据卡，你只输出150-220字极简三段式实战裁决（结论+关键价位+一句话理由），不画表格、不废话。"},
+        {"role": "user", "content": init_prompt}
+    ]
+=======
+请严格遵守系统指令中的三段式风控对抗规范输出。"""
+    msgs = [
+        {"role": "system", "content": CONCISE_SYNTHESIS_PROMPT},
+        {"role": "user", "content": init_prompt}
+    ]
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+            for chunk in stream_llm(msgs, max_tokens=320):
+=======
+            for chunk in stream_llm(msgs, max_tokens=600):
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+    ans = call_llm(msgs, max_tokens=320)
+=======
+    ans = call_llm(msgs, max_tokens=600)
+>>>>>>> REPLACE
+
+<<<FILE: static/CHANGELOG.md>>>
+<<<<<<< SEARCH
+- **v7.9.1**（2026-12-31）：重构 `llm_service.py` 研判协议为「多头依据 / 红蓝军反证 / 唯一证伪点」三段式风控卡；禁止主观叙事词汇与无依据数字编造；调低采样温度（`0.15 -> 0.05`）以提升裁决一致性与稳定性。
+=======
+- **v7.9.2**（2026-12-31）：修复 `main.py` 中 `_build_ctx()` 未接入 `CONCISE_SYNTHESIS_PROMPT` 的问题，使三段式风控对抗卡正式生效；移除冲突的极简输出提示并提升 `max_tokens`（`320 -> 600`）防止截断。
+- **v7.9.1**（2026-12-31）：重构 `llm_service.py` 研判协议为「多头依据 / 红蓝军反证 / 唯一证伪点」三段式风控卡；禁止主观叙事词汇与无依据数字编造；调低采样温度（`0.15 -> 0.05`）以提升裁决一致性与稳定性。
+>>>>>>> REPLACE
