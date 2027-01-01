@@ -1242,6 +1242,11 @@ async function startAnalysis() {
     document.getElementById('chat-stream').innerHTML = `<div class="llm-panel" style="border-color:#ef4444;color:#fca5a5;">出错：${e.message}</div>`;
   } finally {
     btn.disabled = false; btn.innerText = '开始研判';
+    const codeEl = document.getElementById('code');
+    const savedCode = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (codeEl && savedCode && !codeEl.value.trim()) {
+      codeEl.value = savedCode;
+    }
   }
 }
 
