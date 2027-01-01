@@ -3,8 +3,6 @@
 window.onload = () => {
   getEffectiveCode();
   setTimeout(getEffectiveCode, 300);
-  const sel = document.getElementById('rank-auto-interval');
-  if (sel) sel.value = '0';
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
@@ -17,8 +15,6 @@ window.onload = () => {
   const lastSym = localStorage.getItem('wyckoff_last_symbol');
   const symEl = document.getElementById('symbol');
   if (lastSym && symEl) symEl.value = lastSym;
-  const sel = document.getElementById('rank-auto-interval');
-  if (sel) sel.value = '0';
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
