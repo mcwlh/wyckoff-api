@@ -972,8 +972,16 @@ function clearView() {
 }
 
 window.onload = () => {
-  const c = localStorage.getItem('wyckoff_code');
-  if (c) document.getElementById('code').value = c;
+  const codeEl = document.getElementById('code');
+  if (codeEl) {
+    const c = localStorage.getItem('wyckoff_code');
+    if (c) codeEl.value = c;
+    codeEl.addEventListener('input', () => {
+      const v = codeEl.value.trim();
+      if (v) localStorage.setItem('wyckoff_code', v);
+      else localStorage.removeItem('wyckoff_code');
+    });
+  }
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
