@@ -1016,6 +1016,7 @@ function getEffectiveCode() {
 document.addEventListener('DOMContentLoaded', () => {
   const el = document.getElementById('code');
   if (el) {
+    el.setAttribute('autocomplete', 'off');
     const saved = (localStorage.getItem('wyckoff_code') || '').trim();
     if (saved) el.value = saved;
     el.addEventListener('input', () => {
@@ -1027,6 +1028,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
 window.onload = () => {
   getEffectiveCode();
+  setTimeout(getEffectiveCode, 300);
   renderHist();
   renderSnapshotSelect();
   loadZTRank(1);
