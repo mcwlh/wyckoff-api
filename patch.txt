@@ -1,0 +1,58 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+        boxes.append({
+            "name": name, "window": win, "ok": True,
+            "status": status, "broken": broken,
+            "box_high": box_high, "box_low": box_low,
+            "amp_pct": amp_pct, "dist_high_pct": dist_high_pct,
+            "high_pct_match": _match_pct(box_high),
+            "low_pct_match": _match_pct(box_low)
+        })
+=======
+        # 计算箱体上沿代表日期与突破判定日期
+        base_highs = base["high"].astype(float).values
+        base_dates = base["trade_date"].astype(str).values
+        high_pos = int(np.argmin(np.abs(base_highs - box_high)))
+        box_high_date = str(base_dates[high_pos]).replace("-", "")[:8]
+
+        break_date = ""
+        if broken:
+            tail_df = sub.iloc[base_len:]
+            bo_rows = tail_df[tail_df["close"].astype(float) > box_high * 1.005]
+            if not bo_rows.empty:
+                break_date = str(bo_rows.iloc[0]["trade_date"]).replace("-", "")[:8]
+
+        boxes.append({
+            "name": name, "window": win, "ok": True,
+            "status": status, "broken": broken,
+            "box_high": box_high, "box_low": box_low,
+            "box_high_date": box_high_date,
+            "break_date": break_date,
+            "amp_pct": amp_pct, "dist_high_pct": dist_high_pct,
+            "high_pct_match": _match_pct(box_high),
+            "low_pct_match": _match_pct(box_low)
+        })
+>>>>>>> REPLACE
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+    const isHot = Boolean(b.broken);
+    const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
+    const hm = b.high_pct_match;
+    const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
+      ? `·${(hm.match_tag || '').includes('强共振') ? '强' : '贴'}${hm.price.toFixed(2)}` : '';
+    pills.push(`<span class="box-pill-merged" style="${isHot ? goldStyle : blueStyle}">${shortName}(${b.window}):${b.box_high.toFixed(2)}(${dist}${shortMatch})</span>`);
+=======
+    const isHot = Boolean(b.broken);
+    const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
+    const hm = b.high_pct_match;
+    const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
+      ? `·${(hm.match_tag || '').includes('强共振') ? '强' : '贴'}${hm.price.toFixed(2)}` : '';
+    const dateLine = b.break_date
+      ? `突破:${b.break_date}`
+      : (b.box_high_date ? `上沿:${b.box_high_date}` : '');
+    const boxStyle = (isHot ? goldStyle : blueStyle) + 'display:inline-flex;flex-direction:column;align-items:center;justify-content:center;vertical-align:middle;line-height:1.22;padding:2px 8px;';
+    const subDateHtml = dateLine
+      ? `<span style="font-size:0.68rem;font-weight:600;opacity:0.9;margin-top:1px;">${dateLine}</span>`
+      : '';
+    pills.push(`<span class="box-pill-merged" style="${boxStyle}"><span>${shortName}(${b.window}):${b.box_high.toFixed(2)}(${dist}${shortMatch})</span>${subDateHtml}</span>`);
+>>>>>>> REPLACE
