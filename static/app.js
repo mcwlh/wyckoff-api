@@ -902,7 +902,7 @@ function renderZtZbPills(summary) {
   return parts.map((txt, idx) => {
     const st = styles[idx] || styles[0];
     const safe = txt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    return `<span style="display:inline-flex;align-items:center;font-size:0.82rem;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap;letter-spacing:0.2px;box-shadow:0 1px 4px rgba(0,0,0,0.22);${st}">${safe}</span>`;
+    return `<span style="display:inline-flex;align-items:center;font-size:0.95rem;font-weight:700;padding:4px 12px;border-radius:999px;white-space:nowrap;letter-spacing:0.3px;box-shadow:0 1px 4px rgba(0,0,0,0.22);${st}">${safe}</span>`;
   }).join('');
 }
 
@@ -914,13 +914,13 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   const pctBg = pctVal > 0 ? 'rgba(239,68,68,0.18)' : (pctVal < 0 ? 'rgba(16,185,129,0.18)' : 'rgba(148,163,184,0.14)');
   const pctBorder = pctVal > 0 ? 'rgba(248,113,113,0.5)' : (pctVal < 0 ? 'rgba(52,211,153,0.5)' : 'rgba(148,163,184,0.35)');
   const pctHtml = pctVal !== null
-    ? `<span style="font-size:1.05rem;font-weight:800;color:${pctColor};background:${pctBg};border:1px solid ${pctBorder};padding:1px 10px;border-radius:6px;">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+    ? `<span style="font-size:1.18rem;font-weight:800;color:${pctColor};background:${pctBg};border:1px solid ${pctBorder};padding:2px 12px;border-radius:6px;">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
     : '';
   const snapBadge = isSnapshot ? `<span style="background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#7dd3fc;padding:0 6px;border-radius:4px;font-size:0.74rem;font-weight:700;">快照 ${savedAt}</span>` : '';
 
   document.getElementById('meta-text').innerHTML =
-    `<span style="font-size:1.18rem;font-weight:800;color:#f8fafc;letter-spacing:0.3px;">${p.display_title}</span>` +
-    `<span style="font-size:1.12rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:1px 10px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
+    `<span style="font-size:1.35rem;font-weight:800;color:#f8fafc;letter-spacing:0.4px;">${p.display_title}</span>` +
+    `<span style="font-size:1.28rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:2px 12px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
     pctHtml +
     renderZtZbPills(p.zt_zb_summary) +
     snapBadge +
@@ -1340,11 +1340,11 @@ async function startAnalysis() {
           const pctBg = pctVal > 0 ? 'rgba(239,68,68,0.18)' : (pctVal < 0 ? 'rgba(16,185,129,0.18)' : 'rgba(148,163,184,0.14)');
           const pctBorder = pctVal > 0 ? 'rgba(248,113,113,0.5)' : (pctVal < 0 ? 'rgba(52,211,153,0.5)' : 'rgba(148,163,184,0.35)');
           const pctStyled = pctVal !== null
-            ? `<span style="font-size:1.05rem;font-weight:800;color:${pctColor};background:${pctBg};border:1px solid ${pctBorder};padding:1px 10px;border-radius:6px;">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
+            ? `<span style="font-size:1.18rem;font-weight:800;color:${pctColor};background:${pctBg};border:1px solid ${pctBorder};padding:2px 12px;border-radius:6px;">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
             : '';
           document.getElementById('meta-text').innerHTML =
-            `<span style="font-size:1.18rem;font-weight:800;color:#f8fafc;letter-spacing:0.3px;">${p.display_title}</span>` +
-            `<span style="font-size:1.12rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:1px 10px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
+            `<span style="font-size:1.35rem;font-weight:800;color:#f8fafc;letter-spacing:0.4px;">${p.display_title}</span>` +
+            `<span style="font-size:1.28rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:2px 12px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
             pctStyled +
             renderZtZbPills(p.zt_zb_summary) +
             `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:4px;font-size:0.78rem;color:#94a3b8;letter-spacing:0.2px;">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</div>`;
