@@ -1375,16 +1375,6 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
         amp_pct = round((box_high - box_low) / max(0.01, box_low) * 100.0, 1)
         dist_high_pct = round((cur_close - box_high) / max(0.01, box_high) * 100.0, 2)
         broken = cur_close > box_high * 1.005
-        if broken:
-            broken_list.append(name)
-            status = "量价突破" if vol_price_ok else "缩量突破"
-        elif dist_high_pct >= -3.0:
-            status = "临近上沿"
-        elif cur_close < box_low * 0.995:
-            status = "跌破下沿"
-        else:
-            status = "箱体蓄势"
-
         # 计算箱体上沿代表日期、高点日成交量，以及突破日成交量对比
         base_highs = base["high"].astype(float).values
         base_vols = base["vol"].astype(float).values
@@ -1408,6 +1398,16 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
             if box_high_vol > 0:
                 vol_vs_box = round(break_vol / box_high_vol, 2)
                 vol_beat_box = vol_vs_box >= 1.0
+
+        if broken:
+            broken_list.append(name)
+            status = "量价突破" if (vol_beat_box and above_obv_ma) else "缩量突破"
+        elif dist_high_pct >= -3.0:
+            status = "临近上沿"
+        elif cur_close < box_low * 0.995:
+            status = "跌破下沿"
+        else:
+            status = "箱体蓄势"
 
         boxes.append({
             "name": name, "window": win, "ok": True,
