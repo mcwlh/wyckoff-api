@@ -1,0 +1,32 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+    summary = (
+        f"{window}日:{tc_30}(封{zt_30}/炸{zb_30}) · "
+        f"120日:{tc_120}(封{zt_120}/炸{zb_120}) · "
+        f"250日:{tc_250}(封{zt_250}/炸{zb_250})"
+    )
+=======
+    summary = (
+        f"{window}日涨停{tc_30}次(封{zt_30}/炸{zb_30}) · "
+        f"120日涨停{tc_120}次(封{zt_120}/炸{zb_120}) · "
+        f"250日涨停{tc_250}次(封{zt_250}/炸{zb_250})"
+    )
+>>>>>>> REPLACE
+
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+    (p.zt_zb_summary ? `<span style="font-size:0.82rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 8px;border-radius:6px;white-space:nowrap;">${p.zt_zb_summary}</span>` : '') +
+    snapBadge +
+    `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</span>`;
+=======
+    (p.zt_zb_summary ? `<span style="font-size:0.86rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 9px;border-radius:6px;white-space:nowrap;">${p.zt_zb_summary}</span>` : '') +
+    snapBadge +
+    `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:2px;font-size:0.78rem;color:#94a3b8;">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</div>`;
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+            (p.zt_zb_summary ? `<span style="font-size:0.92rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 9px;border-radius:6px;">${p.zt_zb_summary}</span>` : '') +
+            `<span class="m-dim">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</span>`;
+=======
+            (p.zt_zb_summary ? `<span style="font-size:0.86rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 9px;border-radius:6px;white-space:nowrap;">${p.zt_zb_summary}</span>` : '') +
+            `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:2px;font-size:0.78rem;color:#94a3b8;">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</div>`;
+>>>>>>> REPLACE
