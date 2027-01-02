@@ -921,7 +921,14 @@ function renderBoxBreakoutPills(bb) {
     const hm = b.high_pct_match;
     const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
       ? `·${(hm.match_tag || '').includes('强共振') ? '强' : '贴'}${hm.price.toFixed(2)}` : '';
-    pills.push(`<span class="box-pill-merged" style="${isHot ? goldStyle : blueStyle}">${shortName}(${b.window}):${b.box_high.toFixed(2)}(${dist}${shortMatch})</span>`);
+    const dateLine = b.break_date
+      ? `突破:${b.break_date}`
+      : (b.box_high_date ? `上沿:${b.box_high_date}` : '');
+    const boxStyle = (isHot ? goldStyle : blueStyle) + 'display:inline-flex;flex-direction:column;align-items:center;justify-content:center;vertical-align:middle;line-height:1.22;padding:2px 8px;';
+    const subDateHtml = dateLine
+      ? `<span style="font-size:0.68rem;font-weight:600;opacity:0.9;margin-top:1px;">${dateLine}</span>`
+      : '';
+    pills.push(`<span class="box-pill-merged" style="${boxStyle}"><span>${shortName}(${b.window}):${b.box_high.toFixed(2)}(${dist}${shortMatch})</span>${subDateHtml}</span>`);
   });
 
   const vpHot = Boolean(bb.vol_price_ok);

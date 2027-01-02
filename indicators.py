@@ -1385,10 +1385,25 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
         else:
             status = "箱体蓄势"
 
+        # 计算箱体上沿代表日期与突破判定日期
+        base_highs = base["high"].astype(float).values
+        base_dates = base["trade_date"].astype(str).values
+        high_pos = int(np.argmin(np.abs(base_highs - box_high)))
+        box_high_date = str(base_dates[high_pos]).replace("-", "")[:8]
+
+        break_date = ""
+        if broken:
+            tail_df = sub.iloc[base_len:]
+            bo_rows = tail_df[tail_df["close"].astype(float) > box_high * 1.005]
+            if not bo_rows.empty:
+                break_date = str(bo_rows.iloc[0]["trade_date"]).replace("-", "")[:8]
+
         boxes.append({
             "name": name, "window": win, "ok": True,
             "status": status, "broken": broken,
             "box_high": box_high, "box_low": box_low,
+            "box_high_date": box_high_date,
+            "break_date": break_date,
             "amp_pct": amp_pct, "dist_high_pct": dist_high_pct,
             "high_pct_match": _match_pct(box_high),
             "low_pct_match": _match_pct(box_low)
