@@ -1,0 +1,129 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+    strategy_rows = []
+    for hz in horizons:
+        # 冲高卖出：后续 N 日内收盘低于冲高日收盘价，或期间最低价较冲高日最高价回撤 >= 3%
+        s_hits, s_tot = 0, 0
+        for idx, eh, ec in surge_sell_sigs:
+            if idx + hz >= n or eh <= 0 or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_l = lows[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            s_tot += 1
+            if fut_c[-1] < ec or (np.min(fut_l) - eh) / eh * 100.0 <= -3.0:
+                s_hits += 1
+
+        # 回踩低吸：后续 N 日内收盘高于回踩日收盘价，或期间最高价较回踩日收盘价上涨 >= 3%
+        b_hits, b_tot = 0, 0
+        for idx, el, ec in pullback_buy_sigs:
+            if idx + hz >= n or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_h = highs[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            b_tot += 1
+            if fut_c[-1] > ec or (np.max(fut_h) - ec) / ec * 100.0 >= 3.0:
+                b_hits += 1
+
+        strategy_rows.append({
+            "horizon": hz,
+            "label": f"{hz}日",
+            "sell_hits": s_hits,
+            "sell_total": s_tot,
+            "sell_rate": round(s_hits / s_tot * 100.0, 1) if s_tot > 0 else None,
+            "buy_hits": b_hits,
+            "buy_total": b_tot,
+            "buy_rate": round(b_hits / b_tot * 100.0, 1) if b_tot > 0 else None,
+        })
+
+    # 基于 5日/10日 胜率生成大白话策略建议
+    short_rows = [sr for sr in strategy_rows if sr["horizon"] in (5, 10)]
+    valid_sell = [sr["sell_rate"] for sr in short_rows if sr["sell_rate"] is not None]
+    valid_buy = [sr["buy_rate"] for sr in short_rows if sr["buy_rate"] is not None]
+    avg_sell = sum(valid_sell) / len(valid_sell) if valid_sell else None
+    avg_buy = sum(valid_buy) / len(valid_buy) if valid_buy else None
+
+    if avg_sell is None and avg_buy is None:
+        strategy_advice = "近期冲高与回踩样本不足，暂以区间观察为主。"
+    elif avg_buy is not None and avg_sell is not None:
+        diff = avg_buy - avg_sell
+        if diff >= 12:
+            strategy_advice = f"偏适合【回踩低吸】（短期平均成功率 {avg_buy:.1f}% vs 冲高卖出 {avg_sell:.1f}%），急拉可酌情持有，回踩均线分批低吸更有优势。"
+        elif diff <= -12:
+            strategy_advice = f"偏适合【冲高卖出】（短期平均成功率 {avg_sell:.1f}% vs 回踩低吸 {avg_buy:.1f}%），盘中急拉注意兑现，回踩谨慎接飞刀。"
+        else:
+            strategy_advice = f"【冲高卖出】({avg_sell:.1f}%) 与【回踩低吸】({avg_buy:.1f}%) 胜率接近，适合按震荡区间节奏高抛低吸。"
+    elif avg_buy is not None:
+        strategy_advice = f"近期以【回踩低吸】为主，短期平均成功率 {avg_buy:.1f}%。"
+    else:
+        strategy_advice = f"近期以【冲高卖出】为主，短期平均成功率 {avg_sell:.1f}%。"
+=======
+    strategy_rows = []
+    for hz in horizons:
+        # 冲高卖出：后续 N 日内收盘较冲高日收盘下跌 >= 1%，或期间最低价较冲高日最高价回撤 >= 5%
+        s_hits, s_tot = 0, 0
+        for idx, eh, ec in surge_sell_sigs:
+            if idx + hz >= n or eh <= 0 or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_l = lows[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            s_tot += 1
+            if (fut_c[-1] - ec) / ec * 100.0 <= -1.0 or (np.min(fut_l) - eh) / eh * 100.0 <= -5.0:
+                s_hits += 1
+
+        # 回踩低吸：后续 N 日内收盘较回踩日收盘上涨 >= 1%，或期间最高价较回踩日收盘上涨 >= 5%
+        b_hits, b_tot = 0, 0
+        for idx, el, ec in pullback_buy_sigs:
+            if idx + hz >= n or ec <= 0:
+                continue
+            fut_c = closes[idx + 1: idx + hz + 1]
+            fut_h = highs[idx + 1: idx + hz + 1]
+            if len(fut_c) == 0:
+                continue
+            b_tot += 1
+            if (fut_c[-1] - ec) / ec * 100.0 >= 1.0 or (np.max(fut_h) - ec) / ec * 100.0 >= 5.0:
+                b_hits += 1
+
+        strategy_rows.append({
+            "horizon": hz,
+            "label": f"{hz}日",
+            "sell_hits": s_hits,
+            "sell_total": s_tot,
+            "sell_rate": round(s_hits / s_tot * 100.0, 1) if s_tot > 0 else None,
+            "buy_hits": b_hits,
+            "buy_total": b_tot,
+            "buy_rate": round(b_hits / b_tot * 100.0, 1) if b_tot > 0 else None,
+        })
+
+    # 基于 5日/10日 胜率（兼顾绝对胜率高低）生成实战建议
+    short_rows = [sr for sr in strategy_rows if sr["horizon"] in (5, 10)]
+    valid_sell = [sr["sell_rate"] for sr in short_rows if sr["sell_rate"] is not None]
+    valid_buy = [sr["buy_rate"] for sr in short_rows if sr["buy_rate"] is not None]
+    avg_sell = sum(valid_sell) / len(valid_sell) if valid_sell else None
+    avg_buy = sum(valid_buy) / len(valid_buy) if valid_buy else None
+
+    if avg_sell is None and avg_buy is None:
+        strategy_advice = "近期冲高与回踩样本不足，暂以区间观察为主。"
+    elif avg_buy is not None and avg_sell is not None:
+        diff = avg_buy - avg_sell
+        if avg_buy >= 65 and avg_sell >= 65:
+            strategy_advice = f"高弹性波段特征：冲高卖出({avg_sell:.1f}%)与回踩低吸({avg_buy:.1f}%)胜率均较高，适合依托均线做 T（急拉兑现、回踩接回）。"
+        elif avg_buy < 45 and avg_sell < 45:
+            strategy_advice = f"趋势偏弱/钝化：冲高卖出({avg_sell:.1f}%)与回踩低吸({avg_buy:.1f}%)成功率均偏低，建议多看少动、等待放量变盘。"
+        elif diff >= 12 and avg_buy >= 55:
+            strategy_advice = f"偏适合【回踩低吸】（{avg_buy:.1f}% vs 冲高卖出 {avg_sell:.1f}%），急拉可适当格局，回踩均线分批低吸更有优势。"
+        elif diff <= -12 and avg_sell >= 55:
+            tail = "回踩胜率偏低，谨慎接飞刀。" if avg_buy < 50 else "回踩仍有一定承接，可轻仓高抛低吸。"
+            strategy_advice = f"偏适合【冲高卖出】（{avg_sell:.1f}% vs 回踩低吸 {avg_buy:.1f}%），盘中急拉注意兑现；{tail}"
+        else:
+            strategy_advice = f"【冲高卖出】({avg_sell:.1f}%) 与【回踩低吸】({avg_buy:.1f}%) 胜率接近，按震荡区间节奏应对即可。"
+    elif avg_buy is not None:
+        strategy_advice = f"近期以【回踩低吸】样本为主，短期平均成功率 {avg_buy:.1f}%。"
+    else:
+        strategy_advice = f"近期以【冲高卖出】样本为主，短期平均成功率 {avg_sell:.1f}%。"
+>>>>>>> REPLACE
