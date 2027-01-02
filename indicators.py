@@ -1327,13 +1327,13 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
 
     latest = df.iloc[-1]
     cur_close = round(float(latest["close"]), 2)
+    cur_vol = float(latest["vol"]) if pd.notna(latest["vol"]) else 0.0
     pct_chg = round(float(latest["pct_chg"]), 2) if pd.notna(latest["pct_chg"]) else 0.0
     vol_ratio = round(float(latest["vol_ratio"]), 2) if ("vol_ratio" in df.columns and pd.notna(latest["vol_ratio"])) else 1.0
     obv_val = float(latest["obv"]) if ("obv" in df.columns and pd.notna(latest["obv"])) else 0.0
     obv_ma10 = float(latest["obv_ma10"]) if ("obv_ma10" in df.columns and pd.notna(latest["obv_ma10"])) else obv_val
     above_obv_ma = obv_val >= obv_ma10
 
-    vol_price_ok = (pct_chg >= 2.0) and (vol_ratio >= 1.5) and above_obv_ma
     levels = pct_info.get("levels", [])
 
     def _match_pct(price: float) -> Dict[str, Any]:
@@ -1385,18 +1385,29 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
         else:
             status = "箱体蓄势"
 
-        # 计算箱体上沿代表日期与突破判定日期
+        # 计算箱体上沿代表日期、高点日成交量，以及突破日成交量对比
         base_highs = base["high"].astype(float).values
+        base_vols = base["vol"].astype(float).values
         base_dates = base["trade_date"].astype(str).values
         high_pos = int(np.argmin(np.abs(base_highs - box_high)))
         box_high_date = str(base_dates[high_pos]).replace("-", "")[:8]
+        box_high_vol = float(base_vols[high_pos]) if len(base_vols) > high_pos else 0.0
 
         break_date = ""
+        break_vol = 0.0
+        vol_vs_box = 0.0
+        vol_beat_box = False
         if broken:
             tail_df = sub.iloc[base_len:]
             bo_rows = tail_df[tail_df["close"].astype(float) > box_high * 1.005]
             if not bo_rows.empty:
                 break_date = str(bo_rows.iloc[0]["trade_date"]).replace("-", "")[:8]
+                break_vol = float(bo_rows.iloc[0]["vol"]) if pd.notna(bo_rows.iloc[0]["vol"]) else cur_vol
+            else:
+                break_vol = cur_vol
+            if box_high_vol > 0:
+                vol_vs_box = round(break_vol / box_high_vol, 2)
+                vol_beat_box = vol_vs_box >= 1.0
 
         boxes.append({
             "name": name, "window": win, "ok": True,
@@ -1404,10 +1415,22 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
             "box_high": box_high, "box_low": box_low,
             "box_high_date": box_high_date,
             "break_date": break_date,
+            "vol_vs_box": vol_vs_box,
+            "vol_beat_box": vol_beat_box,
             "amp_pct": amp_pct, "dist_high_pct": dist_high_pct,
             "high_pct_match": _match_pct(box_high),
             "low_pct_match": _match_pct(box_low)
         })
+
+    # 基于“突破当时成交量 vs 箱体高点成交量”统一判定量价齐升
+    broken_boxes = [b for b in boxes if b.get("ok") and b.get("broken")]
+    if broken_boxes:
+        vol_beat_any = any(b.get("vol_beat_box") for b in broken_boxes)
+        max_vol_vs_box = max(float(b.get("vol_vs_box") or 0.0) for b in broken_boxes)
+        vol_price_ok = vol_beat_any and above_obv_ma
+    else:
+        max_vol_vs_box = 0.0
+        vol_price_ok = (pct_chg >= 2.0) and (vol_ratio >= 1.5) and above_obv_ma
 
     b_set = set(broken_list)
     if {"短箱体", "中箱体", "长箱体", "超长箱体"}.issubset(b_set):
@@ -1433,6 +1456,7 @@ def analyze_multi_box_breakout(df: pd.DataFrame, pct_info: Dict[str, Any], freq:
         "vol_price_ok": vol_price_ok,
         "pct_chg": pct_chg,
         "vol_ratio": vol_ratio,
+        "max_vol_vs_box": max_vol_vs_box,
         "above_obv_ma": above_obv_ma,
         "boxes": boxes,
         "next_pct_res": next_res,

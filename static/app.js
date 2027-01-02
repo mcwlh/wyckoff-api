@@ -921,8 +921,11 @@ function renderBoxBreakoutPills(bb) {
     const hm = b.high_pct_match;
     const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
       ? `·${(hm.match_tag || '').includes('强共振') ? '强' : '贴'}${hm.price.toFixed(2)}` : '';
+    const volTag = (b.broken && b.vol_vs_box > 0)
+      ? `·${b.vol_beat_box ? '放量' : '缩量'}${b.vol_vs_box}x`
+      : '';
     const dateLine = b.break_date
-      ? `突破:${b.break_date}`
+      ? `突破:${b.break_date}${volTag}`
       : (b.box_high_date ? `上沿:${b.box_high_date}` : '');
     const boxStyle = (isHot ? goldStyle : blueStyle) + 'display:inline-flex;flex-direction:column;align-items:center;justify-content:center;vertical-align:middle;line-height:1.22;padding:2px 8px;';
     const subDateHtml = dateLine
@@ -932,7 +935,10 @@ function renderBoxBreakoutPills(bb) {
   });
 
   const vpHot = Boolean(bb.vol_price_ok);
-  pills.push(`<span class="box-pill-merged" style="${vpHot ? goldStyle : blueStyle}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·${bb.vol_ratio}x·OBV${bb.above_obv_ma ? '↑' : '↓'}</span>`);
+  const volMetricTxt = (bb.max_vol_vs_box && bb.max_vol_vs_box > 0)
+    ? `过前高${bb.max_vol_vs_box}x`
+    : `5均量${bb.vol_ratio}x`;
+  pills.push(`<span class="box-pill-merged" style="${vpHot ? goldStyle : blueStyle}">量价:${bb.pct_chg >= 0 ? '+' : ''}${bb.pct_chg}%·${volMetricTxt}·OBV${bb.above_obv_ma ? '↑' : '↓'}</span>`);
 
   if (topRow) {
     const temp = document.createElement('div');
