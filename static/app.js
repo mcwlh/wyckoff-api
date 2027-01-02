@@ -835,6 +835,9 @@ function saveSnapshot(meta, analysisText) {
       zt_zb_summary: meta.zt_zb_summary,
       pct_banner: meta.pct_banner,
       core_banner: meta.core_banner,
+      ma5: meta.ma5 != null ? meta.ma5 : null,
+      ma10: meta.ma10 != null ? meta.ma10 : null,
+      ma20: meta.ma20 != null ? meta.ma20 : null,
       confluence_data: meta.confluence_data || null,
       quant_tables_html: meta.quant_tables_html,
       init_prompt: meta.init_prompt,
@@ -1349,6 +1352,19 @@ async function startAnalysis() {
         if (!blk.trim().startsWith('data:')) continue;
         const p = JSON.parse(blk.trim().slice(5));
         if (p.type === 'meta') {
+          // 直接用前端已拉取的 client_klines 按 latest_date 精确计算 MA5/MA10/MA20，供顶部胶囊亮灯使用
+          if (client_klines && client_klines.length) {
+            const targetDt = String(p.latest_date || '').replace(/-/g, '').slice(0, 8);
+            const sliced = targetDt ? client_klines.filter(k => String(k.trade_date || '').replace(/-/g, '').slice(0, 8) <= targetDt) : client_klines;
+            const calcMA = (arr, n) => {
+              if (!arr || arr.length < n) return null;
+              const seg = arr.slice(-n);
+              return seg.reduce((s, x) => s + (Number(x.close) || 0), 0) / n;
+            };
+            p.ma5 = calcMA(sliced, 5);
+            p.ma10 = calcMA(sliced, 10);
+            p.ma20 = calcMA(sliced, 20);
+          }
           meta = p; currentSymbol = p.symbol; currentFreq = p.freq; currentMode = p.mode; currentDays = days; currentAnchor = anchor;
           const pureCode = String(p.symbol || '').split('.')[0];
           if (pureCode) {
