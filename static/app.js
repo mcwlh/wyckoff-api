@@ -881,14 +881,14 @@ function clearSnapshots() {
   renderSnapshotSelect();
 }
 
-function renderPctRulerStyled(text) {
+function renderPctRulerStyled(text, p) {
   const el = document.getElementById('pct-ruler');
   if (!el) return;
   const raw = String(text || '').trim();
   if (!raw) { el.innerHTML = ''; return; }
   el.style.cssText = 'font-size:0.92rem;line-height:1.5;padding:4px 10px;border-radius:6px;background:rgba(15,23,42,0.55);border-left:3px solid #38bdf8;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;';
   const parts = raw.split(/\s*｜\s*/).filter(Boolean);
-  el.innerHTML = parts.map(seg => {
+  let html = parts.map(seg => {
     const safe = seg.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
     if (safe.includes('下方支撑')) {
       return `<span style="color:#34d399;font-weight:700;background:rgba(16,185,129,0.14);border:1px solid rgba(52,211,153,0.4);padding:1px 8px;border-radius:5px;">${safe}</span>`;
@@ -898,6 +898,29 @@ function renderPctRulerStyled(text) {
     }
     return `<span style="color:#7dd3fc;font-weight:700;">${safe}</span>`;
   }).join('');
+
+  // 追加 3 个状态胶囊：MA5、MA10、MA20角度（站上/达标亮起红橙渐变，否则暗灰）
+  const pillHtml = (label, lit) => {
+    const st = lit
+      ? 'display:inline-flex;align-items:center;padding:2px 10px;border-radius:999px;font-size:0.82rem;font-weight:700;color:#ffffff;white-space:nowrap;background:linear-gradient(90deg,#ef4444 0%,#f97316 55%,#f59e0b 100%);border:1px solid #fde047;box-shadow:0 0 8px rgba(245,158,11,0.45);'
+      : 'display:inline-flex;align-items:center;padding:2px 10px;border-radius:999px;font-size:0.82rem;font-weight:600;color:#94a3b8;white-space:nowrap;background:rgba(30,41,59,0.75);border:1px solid rgba(100,116,139,0.45);';
+    return `<span style="${st}">${label}</span>`;
+  };
+  const close = Number(p && p.latest_close || 0);
+  const ma5 = p && p.ma5 != null ? Number(p.ma5) : null;
+  const ma10 = p && p.ma10 != null ? Number(p.ma10) : null;
+  let ang = p && p.ma20_angle != null ? Number(p.ma20_angle) : null;
+  if (ang === null && p && p.core_banner) {
+    const m = String(p.core_banner).match(/MA20角度:([+-]?\d+(?:\.\d+)?)/);
+    if (m) ang = parseFloat(m[1]);
+  }
+  const pills = [];
+  pills.push(pillHtml(ma5 !== null ? `MA5:${ma5.toFixed(2)}` : 'MA5', ma5 !== null && close >= ma5));
+  pills.push(pillHtml(ma10 !== null ? `MA10:${ma10.toFixed(2)}` : 'MA10', ma10 !== null && close >= ma10));
+  pills.push(pillHtml(ang !== null ? `MA20角度:${ang >= 0 ? '+' : ''}${ang.toFixed(1)}°` : 'MA20角度', ang !== null && ang >= 45));
+  html += `<span style="display:inline-flex;align-items:center;gap:6px;margin-left:2px;">${pills.join('')}</span>`;
+
+  el.innerHTML = html;
 }
 
 function renderZtZbPills(summary) {
@@ -938,7 +961,7 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   const degEl = document.getElementById('deg-banner');
   if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
   else { degEl.style.display = 'none'; }
-  renderPctRulerStyled(p.pct_banner || '');
+  renderPctRulerStyled(p.pct_banner || '', p);
   renderCoreRuler(p.core_banner || '');
   document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
   const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
@@ -1360,7 +1383,7 @@ async function startAnalysis() {
           const degEl = document.getElementById('deg-banner');
           if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
           else { degEl.style.display = 'none'; }
-          renderPctRulerStyled(p.pct_banner);
+          renderPctRulerStyled(p.pct_banner, p);
           renderCoreRuler(p.core_banner || '');
           document.getElementById('evidence-area').innerHTML = p.quant_tables_html || '';
           const ef = document.getElementById('ev-fold'); if (ef) ef.style.display = p.quant_tables_html ? 'block' : 'none';
