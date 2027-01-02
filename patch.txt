@@ -1,0 +1,100 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+function copyBattleReport() {
+  const btn = document.getElementById('copy-report-btn');
+  const metaTxt = (document.getElementById('meta-text')?.innerText || '').trim().replace(/\n+/g, ' | ');
+  const pctTxt = (document.getElementById('pct-ruler')?.innerText || '').trim().replace(/\n+/g, ' ');
+  const coreTxt = (document.getElementById('core-ruler')?.innerText || '').trim().replace(/\n+/g, ' ');
+  if (!metaTxt) {
+    alert('请先研判一只股票后再复制战报');
+    return;
+  }
+  const lines = [
+    `【A股研判战报】`,
+    metaTxt,
+    pctTxt ? `结构线位：${pctTxt}` : '',
+    coreTxt ? `核心状态：${coreTxt}` : ''
+  ].filter(Boolean);
+  const report = lines.join('\n');
+  navigator.clipboard.writeText(report).then(() => {
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = '✅ 已复制';
+      setTimeout(() => { btn.innerText = old; }, 1500);
+    }
+  }).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = report;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = '✅ 已复制';
+      setTimeout(() => { btn.innerText = old; }, 1500);
+    }
+  });
+}
+=======
+function copyBattleReport() {
+  const btn = document.getElementById('copy-report-btn');
+  const metaEl = document.getElementById('meta-text');
+  if (!metaEl || !metaEl.innerText.trim()) {
+    alert('请先研判一只股票后再复制战报');
+    return;
+  }
+  // 第1行：股票名 + 现价 + 涨幅
+  const metaSpans = Array.from(metaEl.querySelectorAll('span')).map(s => s.innerText.trim()).filter(Boolean);
+  const line1 = metaSpans.slice(0, 3).join('  ');
+
+  // 第2行：支撑 / 压力 + MA5 / MA10 / MA20
+  const pctRaw = (document.getElementById('pct-ruler')?.innerText || '').replace(/\n+/g, ' ');
+  const supM = pctRaw.match(/下方支撑\s*[\d.]+元/);
+  const resM = pctRaw.match(/上方压力\s*[\d.]+元/);
+  const ma5M = pctRaw.match(/MA5(?::[\d.]+)?/);
+  const ma10M = pctRaw.match(/MA10(?::[\d.]+)?/);
+  const ma20M = pctRaw.match(/MA20(?::[\d.]+)?/);
+  const srPart = [supM ? supM[0].replace('下方支撑', '支撑') : '', resM ? resM[0].replace('上方压力', '压力') : ''].filter(Boolean).join(' / ');
+  const maPart = [ma5M ? ma5M[0] : '', ma10M ? ma10M[0] : '', ma20M ? ma20M[0] : ''].filter(Boolean).join(' / ');
+  const line2 = [srPart, maPart].filter(Boolean).join(' ｜ ');
+
+  // 第3行：一句话箱体/状态
+  const coreEl = document.getElementById('core-ruler');
+  const coreItems = coreEl ? Array.from(coreEl.children).map(el => el.innerText.replace(/\n+/g, ' ').trim()).filter(Boolean) : [];
+  const boxTag = coreItems.find(t => /(箱体|破|上沿|蓄势)/.test(t) && !/^(短|中|长|超长)\(/.test(t)) || '';
+  const vpTag = coreItems.find(t => t.startsWith('量价:')) || '';
+  const nxTag = coreItems.find(t => t.includes('牛熊线')) || '';
+  const scoreTag = coreItems.find(t => t.includes('净证据分')) || '';
+  const line3Parts = [boxTag, nxTag, scoreTag, vpTag].filter(Boolean);
+  const line3 = line3Parts.length ? `状态：${line3Parts.join(' ｜ ')}` : '';
+
+  const report = [line1, line2, line3].filter(Boolean).join('\n');
+  const done = () => {
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = '✅ 已复制';
+      setTimeout(() => { btn.innerText = old; }, 1500);
+    }
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(report).then(done).catch(() => {
+      const ta = document.createElement('textarea');
+      ta.value = report;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      done();
+    });
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = report;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    done();
+  }
+}
+>>>>>>> REPLACE
