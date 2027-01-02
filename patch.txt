@@ -1,0 +1,36 @@
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+  const card = document.getElementById('confluence-stage');
+  if (!card) return;
+  const conf = p.confluence_map || p.confluence;
+  if (!conf || !conf.ok) { card.style.display = 'none'; return; }
+=======
+  const card = document.getElementById('confluence-stage');
+  if (!card) return;
+  const conf = p.confluence_map || p.confluence;
+  if (!conf || !conf.ok) { card.style.display = 'none'; return; }
+  // 合并展示：把表格外层标题与核心共振摘要融合成一个紧凑头部，避免重复占行
+  const scoreVal = Number(conf.score || 0);
+  const scoreColor = scoreVal > 0 ? '#f87171' : (scoreVal < 0 ? '#34d399' : '#94a3b8');
+  const scoreBg = scoreVal > 0 ? 'rgba(239,68,68,0.18)' : (scoreVal < 0 ? 'rgba(16,185,129,0.18)' : 'rgba(148,163,184,0.16)');
+  const scoreBorder = scoreVal > 0 ? 'rgba(248,113,113,0.5)' : (scoreVal < 0 ? 'rgba(52,211,153,0.5)' : 'rgba(148,163,184,0.35)');
+  const scoreTxt = `${scoreVal > 0 ? '+' : ''}${scoreVal}`;
+  const trRange = conf.trading_range || '';
+  const domText = conf.dominant_signal || conf.summary || '';
+  const headerBar = `
+    <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:rgba(15,23,42,0.75);border-bottom:1px solid rgba(51,65,85,0.7);border-radius:8px 8px 0 0;">
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+        <span style="font-size:0.95rem;font-weight:800;color:#e2e8f0;">📌 关键台阶线位 × 威科夫事件共振</span>
+        <span style="font-size:0.82rem;font-weight:800;color:${scoreColor};background:${scoreBg};border:1px solid ${scoreBorder};padding:1px 8px;border-radius:999px;">共振分 ${scoreTxt}</span>
+      </div>
+      <div style="font-size:0.8rem;color:#94a3b8;font-weight:600;">
+        ${trRange ? `震荡区间[${trRange}] · ` : ''}${domText}
+      </div>
+    </div>`;
+  const existingHeader = card.querySelector('.conf-merged-header');
+  if (existingHeader) existingHeader.remove();
+  const wrapDiv = document.createElement('div');
+  wrapDiv.className = 'conf-merged-header';
+  wrapDiv.innerHTML = headerBar;
+  card.insertBefore(wrapDiv, card.firstChild);
+>>>>>>> REPLACE
