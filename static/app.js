@@ -604,7 +604,7 @@ function cleanAndFlattenLayout() {
         .replace(/[·|•]\s*强势情绪模式/g, '');
     }
   }
-  // 直接定位包含「30日涨停」的最内层标签，并把同一行内的股票名/现价/涨幅/涨停次数统一放大一号
+  // 直接定位包含「30日涨停」的最内层标签，并把同一行调整为单行紧凑适中字号
   document.querySelectorAll('*').forEach(el => {
     if (el.children.length === 0 && (el.textContent || '').includes('30日涨停')) {
       const row = el.parentElement;
@@ -612,7 +612,10 @@ function cleanAndFlattenLayout() {
         Array.from(row.children).forEach((item, idx) => {
           const t = (item.textContent || '').trim();
           if (t.includes('前端东财') || t.includes('清空') || /^\d{8}/.test(t) || item.classList.contains('m-dim')) return;
-          item.style.setProperty('font-size', idx === 0 ? '1.55rem' : '1.15rem', 'important');
+          item.style.setProperty('font-size', idx === 0 ? '1.22rem' : '0.92rem', 'important');
+          if (idx > 0) {
+            item.style.setProperty('padding', '2px 9px', 'important');
+          }
         });
       }
     }
@@ -696,7 +699,7 @@ function renderConfluenceStage(p) {
         if (titleEl && !titleEl.querySelector('.conf-hint-inline')) {
           const span = document.createElement('span');
           span.className = 'conf-hint-inline';
-          span.style.cssText = 'margin-left:8px;font-size:0.84rem;color:#94a3b8;font-weight:600;white-space:nowrap;';
+          span.style.cssText = 'margin-left:6px;font-size:inherit;color:inherit;font-weight:inherit;white-space:nowrap;';
           span.textContent = `· ${hintTxt}`;
           titleEl.appendChild(span);
         }
