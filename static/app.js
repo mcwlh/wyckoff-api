@@ -214,7 +214,7 @@ async function fetchEastmoneyRankMap(nDays) {
 async function fetchStockTodaySuperFlow(code, market) {
   const secid = (market === 1 || String(code).startsWith('6') ? '1.' : '0.') + code;
   const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&invt=2&fields=f48,f124,f137,f140,f143&secid=${secid}`;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 1; attempt++) {
     const res = await jsonpRequest(url, 'cb', 5000);
     const d = res && res.data;
     if (d && d.f140 !== undefined && d.f140 !== '-') {
@@ -1375,9 +1375,13 @@ async function startAnalysis() {
           document.getElementById('chat-stream').appendChild(panel);
           llmEl = document.getElementById('llm-target');
         } else if (p.type === 'delta') {
-          txt += p.content;
-          if (llmEl) llmEl.innerHTML = md2html(txt);
+          txt += p.content || '';
+          const targetEl = llmEl || document.getElementById('llm-target');
+          if (targetEl) targetEl.innerHTML = md2html(txt);
         } else if (p.type === 'done') {
+          const finalTxt = p.analysis || txt;
+          const targetEl = llmEl || document.getElementById('llm-target');
+          if (targetEl && finalTxt) targetEl.innerHTML = md2html(finalTxt);
           const b = document.getElementById('llm-badge');
           const tInfo = p.ttft_sec != null ? ` · 首字 ${p.ttft_sec}s` : '';
           if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级 (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s${tInfo}`;
