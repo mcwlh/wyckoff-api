@@ -1028,7 +1028,7 @@ function ensureAsofInput() {
   if (tf) tf.style.display = 'none';
   if (document.getElementById('asof-date')) return document.getElementById('asof-date');
   if (!tf || !tf.parentElement) return null;
-  const wrap = document.createElement('div');
+  const wrap = document.createElement('span');
   wrap.id = 'asof-wrap';
   wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;width:auto;white-space:nowrap;';
   wrap.innerHTML =
