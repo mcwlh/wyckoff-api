@@ -759,7 +759,12 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
         rr_ratio, rr_label = 0.0, "⚠️ 已处失效位附近或下方，严控止损"
 
     bull_scenario = f"放量(≥5均量)收盘站稳 {max(nr_p, jc_p):.2f}元（或突破道氏颈线 {dow['neck_high']:.2f}元），且 OBV 保持 10日均线上方，确认多头主升延续。"
-    bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破核心防守位 {def_p:.2f}元 / 下方台阶 {ns_p:.2f}元，确认多头结构破坏、转入防守。"
+    valid_defenses = [p for p in (def_p, ns_p) if p > inval_price]
+    if valid_defenses:
+        def_str = " / ".join(f"{p:.2f}元" for p in sorted(set(valid_defenses), reverse=True))
+        bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破 {def_str}，确认多头结构破坏、转入防守。"
+    else:
+        bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破唯一止损/防守位 {inval_price:.2f}元，立即转入防守并无条件止损。"
     dip_note = (
         f"注意：下方台阶 {ns_p:.2f}元 ≤ 止损位 {inval_price:.2f}元，当前无安全低吸位，严禁盲目抄底。"
         if ns_p <= inval_price else ""
