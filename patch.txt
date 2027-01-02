@@ -1,0 +1,40 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+        elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
+            if has_follow and np.all(after_closes >= tr_high * 0.99):
+                conf, ev_score, conf_state = "已确认(回踩不破上沿)", 22, "confirmed"
+            elif has_follow and after_closes[-1] < tr_high * 0.985:
+                conf, ev_score, conf_state = "假突破(后续跌回区间内)", -16, "failed"
+            else:
+                conf, ev_score, conf_state = "待确认(看是否站稳上沿)", 10, "pending"
+=======
+        elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
+            if cur_close < c * 0.92 and i < n - 3:
+                conf, ev_score, conf_state = f"现已跌破(-{(1 - cur_close / c) * 100:.0f}%·变套牢盘)", -12, "failed"
+            elif has_follow and np.all(after_closes >= tr_high * 0.99):
+                conf, ev_score, conf_state = "已确认(回踩不破上沿)", 22, "confirmed"
+            elif has_follow and after_closes[-1] < tr_high * 0.985:
+                conf, ev_score, conf_state = "假突破(后续跌回区间内)", -16, "failed"
+            else:
+                conf, ev_score, conf_state = "待确认(看是否站稳上沿)", 10, "pending"
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（{inval_tag}，且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
+=======
+    dip_note = (
+        f"注意：下方台阶 {ns_p:.2f}元 ≤ 止损位 {inval_price:.2f}元，当前无安全低吸位，严禁盲目抄底。"
+        if ns_p <= inval_price else ""
+    )
+    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（{inval_tag}，且次日不能迅速收复），当前偏多假设即告失效，无条件止损。{dip_note}"
+>>>>>>> REPLACE
+
+<<<FILE: llm_service.py>>>
+<<<<<<< SEARCH
+3. **盯盘执行锚点**：给出 1 个右侧确认价、1 个低吸参考价和 1 个绝对失效止损价（严格遵守：低于现价才是支撑，高于现价才是压力）。"""
+=======
+3. **盯盘执行锚点**：给出 1 个右侧确认价、1 个低吸参考价和 1 个绝对失效止损价。
+【逻辑硬约束（违反直接判定为不合格）】：
+- 严格遵守：`低吸参考价 > 失效止损价`；若下方台阶 ≤ 止损位，必须直接写“无安全低吸位”，**严禁**给出低于止损位的低吸价。
+- 严格遵守：低于现价才是支撑，高于现价才是压力；**严禁**把超过 20 个交易日前的 `0%` 波谷基准当成“当前台阶共振向上”。
+- 若近期已从前期 `SOS` 高点显著回落（跌破套牢）或盈亏比 `< 1.0`，必须优先提示高位回撤/退潮风险，**严禁**机械喊“持有6成/主升延续”。"""
+>>>>>>> REPLACE
