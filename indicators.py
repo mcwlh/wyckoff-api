@@ -797,6 +797,7 @@ def _judge_hit(net_score: int, actual_pct: float) -> str:
 
 
 def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
+    return []
     trough_pct = 45.0 if freq == "d" else 12.0
     latest_idx = len(df) - 1
     latest_close = float(df.iloc[latest_idx]["close"])
