@@ -736,7 +736,15 @@ function renderConfluenceStage(p) {
       };
       const thStyle = 'padding:4px 6px;border-bottom:1px solid rgba(148,163,184,0.2);color:#94a3b8;font-weight:600;text-align:center;white-space:nowrap;';
       const tdStyle = 'padding:4px 6px;border-bottom:1px solid rgba(148,163,184,0.1);text-align:center;white-space:nowrap;';
-      const thead = `<tr><th style="${thStyle}text-align:left;">周期</th><th style="${thStyle}">总计</th>${sigTypes.map(t => `<th style="${thStyle}">${t}</th>`).join('')}</tr>`;
+      const stratRows = Array.isArray(cd.hitrate.strategy_rows) ? cd.hitrate.strategy_rows : [];
+      const stratMap = {};
+      stratRows.forEach(sr => { stratMap[sr.label] = sr; });
+      const hasStrat = stratRows.length > 0;
+      const adviceTxt = cd.hitrate.strategy_advice || '';
+      const stratTh = hasStrat
+        ? `<th style="${thStyle}border-left:1px dashed rgba(251,191,36,0.4);padding-left:10px;color:#fbbf24;background:rgba(251,191,36,0.06);">冲高卖出</th><th style="${thStyle}color:#fbbf24;background:rgba(251,191,36,0.06);">回踩低吸</th>`
+        : '';
+      const thead = `<tr><th style="${thStyle}text-align:left;">周期</th><th style="${thStyle}">总计</th>${sigTypes.map(t => `<th style="${thStyle}">${t}</th>`).join('')}${stratTh}</tr>`;
       const tbody = cd.hitrate.rows.map(r => {
         const totClr = colorFor(r.rate, r.total);
         const totTxt = r.total > 0 ? `<b style="color:${totClr};">${r.rate.toFixed(1)}%</b> <span style="color:#64748b;">(${r.hits}/${r.total})</span>` : '<span style="color:#64748b;">--</span>';
@@ -746,26 +754,25 @@ function renderConfluenceStage(p) {
           const c = colorFor(item.rate, item.total);
           return `<td style="${tdStyle}"><span style="color:${c};font-weight:600;">${item.rate.toFixed(0)}%</span> <span style="color:#64748b;">(${item.hits}/${item.total})</span></td>`;
         }).join('');
-        return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${r.label}</td><td style="${tdStyle}">${totTxt}</td>${cells}</tr>`;
+        let stratCells = '';
+        if (hasStrat) {
+          const sr = stratMap[r.label];
+          if (sr) {
+            const sellClr = colorFor(sr.sell_rate || 0, sr.sell_total);
+            const buyClr = colorFor(sr.buy_rate || 0, sr.buy_total);
+            const sellTxt = sr.sell_total > 0 ? `<b style="color:${sellClr};">${sr.sell_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.sell_hits}/${sr.sell_total})</span>` : '<span style="color:#475569;">--</span>';
+            const buyTxt = sr.buy_total > 0 ? `<b style="color:${buyClr};">${sr.buy_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.buy_hits}/${sr.buy_total})</span>` : '<span style="color:#475569;">--</span>';
+            stratCells = `<td style="${tdStyle}border-left:1px dashed rgba(251,191,36,0.4);padding-left:10px;background:rgba(251,191,36,0.04);">${sellTxt}</td><td style="${tdStyle}background:rgba(251,191,36,0.04);">${buyTxt}</td>`;
+          } else {
+            stratCells = `<td style="${tdStyle}border-left:1px dashed rgba(251,191,36,0.4);padding-left:10px;color:#475569;background:rgba(251,191,36,0.04);">--</td><td style="${tdStyle}color:#475569;background:rgba(251,191,36,0.04);">--</td>`;
+          }
+        }
+        return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${r.label}</td><td style="${tdStyle}">${totTxt}</td>${cells}${stratCells}</tr>`;
       }).join('');
-      let stratHtml = '';
-      if (Array.isArray(cd.hitrate.strategy_rows) && cd.hitrate.strategy_rows.length) {
-        const sHead = `<tr><th style="${thStyle}text-align:left;">周期</th><th style="${thStyle}">冲高卖出成功率</th><th style="${thStyle}">回踩低吸成功率</th></tr>`;
-        const sBody = cd.hitrate.strategy_rows.map(sr => {
-          const sellClr = colorFor(sr.sell_rate || 0, sr.sell_total);
-          const buyClr = colorFor(sr.buy_rate || 0, sr.buy_total);
-          const sellTxt = sr.sell_total > 0 ? `<b style="color:${sellClr};">${sr.sell_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.sell_hits}/${sr.sell_total})</span>` : '<span style="color:#475569;">--</span>';
-          const buyTxt = sr.buy_total > 0 ? `<b style="color:${buyClr};">${sr.buy_rate.toFixed(1)}%</b> <span style="color:#64748b;">(${sr.buy_hits}/${sr.buy_total})</span>` : '<span style="color:#475569;">--</span>';
-          return `<tr><td style="${tdStyle}text-align:left;color:#e2e8f0;font-weight:600;">${sr.label}</td><td style="${tdStyle}">${sellTxt}</td><td style="${tdStyle}">${buyTxt}</td></tr>`;
-        }).join('');
-        const adviceTxt = cd.hitrate.strategy_advice || '';
-        stratHtml = `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed rgba(148,163,184,0.22);">
-          <div style="color:#fbbf24;font-weight:700;margin-bottom:4px;">💡 策略建议 · 冲高卖出 vs 回踩低吸成功率</div>
-          <div style="color:#e2e8f0;font-size:12px;margin-bottom:6px;line-height:1.5;">${adviceTxt}</div>
-          <div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${sHead}</thead><tbody>${sBody}</tbody></table></div>
-        </div>`;
-      }
-      hrBox.innerHTML = `<div style="color:#93c5fd;font-weight:700;margin-bottom:6px;">📊 近${cd.hitrate.lookback}日信号分类命中率（直观对比该股适合哪种信号）</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>${stratHtml}`;
+      const adviceBadge = adviceTxt
+        ? `<span style="font-size:11.5px;color:#fbbf24;background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);padding:1px 8px;border-radius:6px;font-weight:600;">💡 ${adviceTxt}</span>`
+        : '';
+      hrBox.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px;"><span style="color:#93c5fd;font-weight:700;">📊 近${cd.hitrate.lookback}日信号分类命中率 × 策略胜率</span>${adviceBadge}</div><div style="overflow-x:auto;"><table style="width:100%;border-collapse:collapse;font-size:12px;"><thead>${thead}</thead><tbody>${tbody}</tbody></table></div>`;
     } else if (hrBox) {
       hrBox.remove();
     }
