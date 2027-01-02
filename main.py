@@ -31,8 +31,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.9.4.37"
-CACHE_VER = "v79437"
+APP_VERSION = "7.9.4.38"
+CACHE_VER = "v79438"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
@@ -217,26 +217,30 @@ def get_wyckoff_data(
     freq: str = "d",
     anchor: str = "",
     mode: str = "emotion",
+    asof_date: str = "",
     client_klines: Optional[List[Dict[str, Any]]] = None,
     client_name: str = "",
     client_source: str = "前端东财直连"
 ):
     mode = mode if mode in MODE_LABELS else "emotion"
+    clean_asof = asof_date.strip().replace("-", "").replace("/", "")[:8]
+    if clean_asof and (len(clean_asof) != 8 or not clean_asof.isdigit()):
+        clean_asof = ""
     ts_code, bs_code, sina_code = normalize_code(symbol)
     if freq not in FREQ_LABELS:
         raise HTTPException(status_code=400, detail="不支持的周期类型")
-    cache_key = (ts_code, days, freq, anchor.strip(), mode, CACHE_VER)
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, clean_asof, CACHE_VER)
     now_ts = time.time()
     if not client_klines and cache_key in MARKET_CACHE:
         m_ts, m_res = MARKET_CACHE[cache_key]
         m_last_d = str((m_res.get("latest_bar") or {}).get("trade_date", ""))
         today_check = get_beijing_now().strftime("%Y%m%d")
         m_ttl = get_dynamic_cache_ttl()
-        eff_m_ttl = m_ttl if (freq != "d" or m_last_d >= today_check) else min(m_ttl, 30)
+        eff_m_ttl = m_ttl if (clean_asof or freq != "d" or m_last_d >= today_check) else min(m_ttl, 30)
         if now_ts - m_ts < eff_m_ttl:
             return m_res
 
-    idx_future = FETCH_POOL.submit(fetch_index_benchmark) if freq == "d" else None
+    idx_future = FETCH_POOL.submit(fetch_index_benchmark) if (freq == "d" and not clean_asof) else None
 
     df, source, is_rt = _get_or_build_base_df(
         ts_code, bs_code, sina_code, freq,
@@ -244,6 +248,12 @@ def get_wyckoff_data(
         client_name=client_name,
         client_source=client_source
     )
+    if clean_asof and freq == "d":
+        df = df[df["trade_date"].astype(str).str.slice(0, 8) <= clean_asof].reset_index(drop=True)
+        if len(df) < 30:
+            raise HTTPException(status_code=400, detail=f"截止 {clean_asof} 的历史K线样本不足（{len(df)}根）")
+        source = f"{source} · 历史回放({clean_asof})"
+        is_rt = False
     name = NAME_CACHE.get(ts_code, "")
     display_title = f"{ts_code} {name}".strip()
 
@@ -261,10 +271,11 @@ def get_wyckoff_data(
     syn = compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode=mode, leader=leader)
     # 极速补充近 5 日威科夫事件的分时极值时间（带缓存+2s超时，失败不影响主流程）
     intraday_map = {}
-    try:
-        intraday_map = fetch_recent_intraday_extrema(ts_code, sina_code)
-    except Exception:
-        intraday_map = {}
+    if not clean_asof:
+        try:
+            intraday_map = fetch_recent_intraday_extrema(ts_code, sina_code)
+        except Exception:
+            intraday_map = {}
     if intraday_map and isinstance(syn.get("confluence"), dict):
         for p in syn["confluence"].get("pairs", []):
             d_key = str(p.get("date", "")).replace("-", "")
@@ -309,6 +320,7 @@ class AnalyzeReq(BaseModel):
     freq: str = "d"
     mode: str = "emotion"
     anchor: str = ""
+    asof_date: str = ""
     question: str = ""
     code: str = ""
     memory_summary: str = ""
@@ -320,6 +332,7 @@ class AnalyzeReq(BaseModel):
 def _build_ctx(req: AnalyzeReq) -> tuple:
     data = get_wyckoff_data(
         req.symbol, req.days, req.freq, req.anchor, req.mode,
+        asof_date=req.asof_date,
         client_klines=req.client_klines,
         client_name=req.client_name,
         client_source=req.client_source or "前端东财直连"
@@ -570,6 +583,7 @@ class ChatReq(BaseModel):
     freq: str = "d"
     mode: str = "emotion"
     anchor: str = ""
+    asof_date: str = ""
     code: str = ""
     em_ff_summary: str = ""
     messages: List[Dict[str, str]]
@@ -580,7 +594,7 @@ def chat_followup(req: ChatReq):
     t0 = time.time()
     if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
         raise HTTPException(status_code=401, detail="访问密码错误或未填写")
-    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
+    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode, asof_date=req.asof_date)
     trimmed = [dict(m) for m in req.messages[-8:]]
     if trimmed and trimmed[-1]["role"] == "user":
         em_part = f"，东方财富超大单资金:{req.em_ff_summary}" if req.em_ff_summary else ""

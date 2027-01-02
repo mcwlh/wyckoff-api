@@ -1,4 +1,4 @@
-let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
+let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentAsofDate = "", currentEmFFSummary = "";
 let progTimer = null, progStart = 0;
 
 const RANK_PAGE_SIZE = 20;
@@ -1010,7 +1010,20 @@ function getEffectiveCode() {
   return saved;
 }
 
+function ensureAsofInput() {
+  if (document.getElementById('asof-date')) return document.getElementById('asof-date');
+  const tf = document.getElementById('timeframe');
+  if (!tf || !tf.parentElement) return null;
+  const wrap = document.createElement('span');
+  wrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+  wrap.innerHTML = `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px 6px;font-size:0.82rem;color-scheme:dark;">` +
+    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#94a3b8;border:1px solid #334155;border-radius:6px;padding:4px 7px;font-size:0.75rem;cursor:pointer;">最新</button>`;
+  tf.parentElement.insertBefore(wrap, tf.nextSibling);
+  return document.getElementById('asof-date');
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  ensureAsofInput();
   const el = document.getElementById('code');
   if (el) {
     el.setAttribute('autocomplete', 'off');
@@ -1180,8 +1193,11 @@ async function startAnalysis() {
   const mode = document.getElementById('mode').value;
   const anchorEl = document.getElementById('anchor');
   const questionEl = document.getElementById('question');
+  const asofEl = ensureAsofInput();
   const anchor = anchorEl ? anchorEl.value.trim() : '';
   const question = questionEl ? questionEl.value.trim() : '';
+  const asof_date = asofEl ? asofEl.value.trim() : '';
+  currentAsofDate = asof_date;
   const code = getEffectiveCode();
   if (!symbol) return alert('请输入股票代码');
 
@@ -1212,7 +1228,7 @@ async function startAnalysis() {
     const resp = await fetch('/api/analyze_stream', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        symbol, days, freq, mode, anchor, question, code, memory_summary,
+        symbol, days, freq, mode, anchor, asof_date, question, code, memory_summary,
         client_klines, client_name, client_source
       })
     });
@@ -1315,7 +1331,7 @@ async function sendFollowup() {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({
         symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
-        anchor: currentAnchor, code: getEffectiveCode(),
+        anchor: currentAnchor, asof_date: currentAsofDate, code: getEffectiveCode(),
         em_ff_summary: currentEmFFSummary,
         messages: chatHistory
       })
