@@ -109,7 +109,9 @@ def analyze_wyckoff_chain(df: pd.DataFrame, bars: int = 45) -> Dict[str, Any]:
             })
 
         elif c > tr_high * 1.005 and pct >= 2.0 and vr >= 1.25:
-            if has_follow and np.all(after_closes >= tr_high * 0.99):
+            if cur_close < c * 0.92 and i < n - 3:
+                conf, ev_score, conf_state = f"现已跌破(-{(1 - cur_close / c) * 100:.0f}%·变套牢盘)", -12, "failed"
+            elif has_follow and np.all(after_closes >= tr_high * 0.99):
                 conf, ev_score, conf_state = "已确认(回踩不破上沿)", 22, "confirmed"
             elif has_follow and after_closes[-1] < tr_high * 0.985:
                 conf, ev_score, conf_state = "假突破(后续跌回区间内)", -16, "failed"
@@ -758,7 +760,11 @@ def compute_synthesis_engine(wyckoff, dow, wave, obv, core_obs, pct_info, mode: 
 
     bull_scenario = f"放量(≥5均量)收盘站稳 {max(nr_p, jc_p):.2f}元（或突破道氏颈线 {dow['neck_high']:.2f}元），且 OBV 保持 10日均线上方，确认多头主升延续。"
     bear_scenario = f"反弹无量受阻于 {nr_p:.2f}元，或收盘有效跌破核心防守位 {def_p:.2f}元 / 下方台阶 {ns_p:.2f}元，确认多头结构破坏、转入防守。"
-    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（{inval_tag}，且次日不能迅速收复），当前偏多假设即告失效，无条件止损。"
+    dip_note = (
+        f"注意：下方台阶 {ns_p:.2f}元 ≤ 止损位 {inval_price:.2f}元，当前无安全低吸位，严禁盲目抄底。"
+        if ns_p <= inval_price else ""
+    )
+    invalidation = f"若收盘价有效跌破 {inval_price:.2f}元（{inval_tag}，且次日不能迅速收复），当前偏多假设即告失效，无条件止损。{dip_note}"
 
     return {
         "mode": mode, "mode_label": MODE_LABELS[mode],
