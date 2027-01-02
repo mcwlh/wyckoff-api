@@ -1,0 +1,273 @@
+<<<FILE: main.py>>>
+<<<<<<< SEARCH
+@app.get("/api/wyckoff_data")
+def get_wyckoff_data(
+    symbol: str,
+    days: int = 120,
+    freq: str = "d",
+    anchor: str = "",
+    mode: str = "emotion",
+    client_klines: Optional[List[Dict[str, Any]]] = None,
+    client_name: str = "",
+    client_source: str = "前端东财直连"
+):
+    mode = mode if mode in MODE_LABELS else "emotion"
+    ts_code, bs_code, sina_code = normalize_code(symbol)
+    if freq not in FREQ_LABELS:
+        raise HTTPException(status_code=400, detail="不支持的周期类型")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, CACHE_VER)
+    now_ts = time.time()
+    if not client_klines and cache_key in MARKET_CACHE:
+        m_ts, m_res = MARKET_CACHE[cache_key]
+        m_last_d = str((m_res.get("latest_bar") or {}).get("trade_date", ""))
+        today_check = get_beijing_now().strftime("%Y%m%d")
+        m_ttl = get_dynamic_cache_ttl()
+        eff_m_ttl = m_ttl if (freq != "d" or m_last_d >= today_check) else min(m_ttl, 30)
+        if now_ts - m_ts < eff_m_ttl:
+            return m_res
+
+    idx_future = FETCH_POOL.submit(fetch_index_benchmark) if freq == "d" else None
+
+    df, source, is_rt = _get_or_build_base_df(
+        ts_code, bs_code, sina_code, freq,
+        client_klines=client_klines,
+        client_name=client_name,
+        client_source=client_source
+    )
+=======
+@app.get("/api/wyckoff_data")
+def get_wyckoff_data(
+    symbol: str,
+    days: int = 120,
+    freq: str = "d",
+    anchor: str = "",
+    mode: str = "emotion",
+    asof_date: str = "",
+    client_klines: Optional[List[Dict[str, Any]]] = None,
+    client_name: str = "",
+    client_source: str = "前端东财直连"
+):
+    mode = mode if mode in MODE_LABELS else "emotion"
+    clean_asof = asof_date.strip().replace("-", "").replace("/", "")[:8]
+    if clean_asof and (len(clean_asof) != 8 or not clean_asof.isdigit()):
+        clean_asof = ""
+    ts_code, bs_code, sina_code = normalize_code(symbol)
+    if freq not in FREQ_LABELS:
+        raise HTTPException(status_code=400, detail="不支持的周期类型")
+    cache_key = (ts_code, days, freq, anchor.strip(), mode, clean_asof, CACHE_VER)
+    now_ts = time.time()
+    if not client_klines and cache_key in MARKET_CACHE:
+        m_ts, m_res = MARKET_CACHE[cache_key]
+        m_last_d = str((m_res.get("latest_bar") or {}).get("trade_date", ""))
+        today_check = get_beijing_now().strftime("%Y%m%d")
+        m_ttl = get_dynamic_cache_ttl()
+        eff_m_ttl = m_ttl if (clean_asof or freq != "d" or m_last_d >= today_check) else min(m_ttl, 30)
+        if now_ts - m_ts < eff_m_ttl:
+            return m_res
+
+    idx_future = FETCH_POOL.submit(fetch_index_benchmark) if (freq == "d" and not clean_asof) else None
+
+    df, source, is_rt = _get_or_build_base_df(
+        ts_code, bs_code, sina_code, freq,
+        client_klines=client_klines,
+        client_name=client_name,
+        client_source=client_source
+    )
+    if clean_asof and freq == "d":
+        df = df[df["trade_date"].astype(str).str.slice(0, 8) <= clean_asof].reset_index(drop=True)
+        if len(df) < 30:
+            raise HTTPException(status_code=400, detail=f"截止 {clean_asof} 的历史K线样本不足（{len(df)}根）")
+        source = f"{source} · 历史回放({clean_asof})"
+        is_rt = False
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+    # 极速补充近 5 日威科夫事件的分时极值时间（带缓存+2s超时，失败不影响主流程）
+    intraday_map = {}
+    try:
+        intraday_map = fetch_recent_intraday_extrema(ts_code, sina_code)
+    except Exception:
+        intraday_map = {}
+=======
+    # 极速补充近 5 日威科夫事件的分时极值时间（带缓存+2s超时，失败不影响主流程）
+    intraday_map = {}
+    if not clean_asof:
+        try:
+            intraday_map = fetch_recent_intraday_extrema(ts_code, sina_code)
+        except Exception:
+            intraday_map = {}
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+class AnalyzeReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    question: str = ""
+    code: str = ""
+    memory_summary: str = ""
+    client_klines: Optional[List[Dict[str, Any]]] = None
+    client_name: str = ""
+    client_source: str = ""
+
+
+def _build_ctx(req: AnalyzeReq) -> tuple:
+    data = get_wyckoff_data(
+        req.symbol, req.days, req.freq, req.anchor, req.mode,
+        client_klines=req.client_klines,
+        client_name=req.client_name,
+        client_source=req.client_source or "前端东财直连"
+    )
+=======
+class AnalyzeReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    asof_date: str = ""
+    question: str = ""
+    code: str = ""
+    memory_summary: str = ""
+    client_klines: Optional[List[Dict[str, Any]]] = None
+    client_name: str = ""
+    client_source: str = ""
+
+
+def _build_ctx(req: AnalyzeReq) -> tuple:
+    data = get_wyckoff_data(
+        req.symbol, req.days, req.freq, req.anchor, req.mode,
+        asof_date=req.asof_date,
+        client_klines=req.client_klines,
+        client_name=req.client_name,
+        client_source=req.client_source or "前端东财直连"
+    )
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+class ChatReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    code: str = ""
+    em_ff_summary: str = ""
+    messages: List[Dict[str, str]]
+
+
+@app.post("/api/chat")
+def chat_followup(req: ChatReq):
+    t0 = time.time()
+    if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
+        raise HTTPException(status_code=401, detail="访问密码错误或未填写")
+    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode)
+=======
+class ChatReq(BaseModel):
+    symbol: str
+    days: int = 120
+    freq: str = "d"
+    mode: str = "emotion"
+    anchor: str = ""
+    asof_date: str = ""
+    code: str = ""
+    em_ff_summary: str = ""
+    messages: List[Dict[str, str]]
+
+
+@app.post("/api/chat")
+def chat_followup(req: ChatReq):
+    t0 = time.time()
+    if ACCESS_CODE and req.code.strip() != ACCESS_CODE:
+        raise HTTPException(status_code=401, detail="访问密码错误或未填写")
+    d = get_wyckoff_data(req.symbol, req.days, req.freq, req.anchor, req.mode, asof_date=req.asof_date)
+>>>>>>> REPLACE
+<<<FILE: static/app.js>>>
+<<<<<<< SEARCH
+let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentEmFFSummary = "";
+=======
+let chatHistory = [], currentSymbol = "", currentFreq = "d", currentMode = "emotion", currentDays = 120, currentAnchor = "", currentAsofDate = "", currentEmFFSummary = "";
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+document.addEventListener('DOMContentLoaded', () => {
+  const el = document.getElementById('code');
+  if (el) {
+    el.setAttribute('autocomplete', 'off');
+    const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (saved) el.value = saved;
+    el.addEventListener('input', () => {
+      const v = el.value.trim();
+      if (v) localStorage.setItem('wyckoff_code', v);
+    });
+  }
+});
+=======
+function ensureAsofInput() {
+  if (document.getElementById('asof-date')) return document.getElementById('asof-date');
+  const tf = document.getElementById('timeframe');
+  if (!tf || !tf.parentElement) return null;
+  const wrap = document.createElement('span');
+  wrap.style.cssText = 'display:inline-flex;align-items:center;gap:4px;';
+  wrap.innerHTML = `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:4px 6px;font-size:0.82rem;color-scheme:dark;">` +
+    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#94a3b8;border:1px solid #334155;border-radius:6px;padding:4px 7px;font-size:0.75rem;cursor:pointer;">最新</button>`;
+  tf.parentElement.insertBefore(wrap, tf.nextSibling);
+  return document.getElementById('asof-date');
+}
+
+document.addEventListener('DOMContentLoaded', () => {
+  ensureAsofInput();
+  const el = document.getElementById('code');
+  if (el) {
+    el.setAttribute('autocomplete', 'off');
+    const saved = (localStorage.getItem('wyckoff_code') || '').trim();
+    if (saved) el.value = saved;
+    el.addEventListener('input', () => {
+      const v = el.value.trim();
+      if (v) localStorage.setItem('wyckoff_code', v);
+    });
+  }
+});
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+  const anchorEl = document.getElementById('anchor');
+  const questionEl = document.getElementById('question');
+  const anchor = anchorEl ? anchorEl.value.trim() : '';
+  const question = questionEl ? questionEl.value.trim() : '';
+  const code = getEffectiveCode();
+  if (!symbol) return alert('请输入股票代码');
+=======
+  const anchorEl = document.getElementById('anchor');
+  const questionEl = document.getElementById('question');
+  const asofEl = ensureAsofInput();
+  const anchor = anchorEl ? anchorEl.value.trim() : '';
+  const question = questionEl ? questionEl.value.trim() : '';
+  const asof_date = asofEl ? asofEl.value.trim() : '';
+  currentAsofDate = asof_date;
+  const code = getEffectiveCode();
+  if (!symbol) return alert('请输入股票代码');
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+      body: JSON.stringify({
+        symbol, days, freq, mode, anchor, question, code, memory_summary,
+        client_klines, client_name, client_source
+      })
+=======
+      body: JSON.stringify({
+        symbol, days, freq, mode, anchor, asof_date, question, code, memory_summary,
+        client_klines, client_name, client_source
+      })
+>>>>>>> REPLACE
+<<<<<<< SEARCH
+      body: JSON.stringify({
+        symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
+        anchor: currentAnchor, code: getEffectiveCode(),
+        em_ff_summary: currentEmFFSummary,
+        messages: chatHistory
+      })
+=======
+      body: JSON.stringify({
+        symbol: currentSymbol, days: currentDays, freq: currentFreq, mode: currentMode,
+        anchor: currentAnchor, asof_date: currentAsofDate, code: getEffectiveCode(),
+        em_ff_summary: currentEmFFSummary,
+        messages: chatHistory
+      })
+>>>>>>> REPLACE
