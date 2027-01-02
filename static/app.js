@@ -884,7 +884,7 @@ function renderBoxBreakoutPills(bb) {
   const blueStyle = 'display:inline-block;margin:2px 4px 2px 0;padding:1px 7px;border-radius:6px;background:rgba(56,189,248,0.16);color:#7dd3fc;font-weight:700;border:1px solid rgba(56,189,248,0.45);white-space:nowrap;font-size:inherit;line-height:inherit;';
 
   const pills = [];
-  const mainHot = Boolean(bb.vol_price_ok && (bb.tag || '').includes('破'));
+  const mainHot = Boolean((bb.tag || '').includes('破'));
   const cleanTag = (bb.tag || '-').replace(/^[\s\uFE0F\u200D\u25A0-\u27BF\u2B00-\u2BFF\u{1F000}-\u{1FAFF}]+/u, '')
     .replace('突破·量价齐升', '').replace('·量价齐升', '');
   pills.push(`<span class="box-pill-merged" style="${mainHot ? goldStyle : blueStyle}">${cleanTag}</span>`);
@@ -895,7 +895,7 @@ function renderBoxBreakoutPills(bb) {
       pills.push(`<span class="box-pill-merged" style="${blueStyle}">${shortName}(${b.window}):不足</span>`);
       return;
     }
-    const isHot = Boolean(b.broken && bb.vol_price_ok);
+    const isHot = Boolean(b.broken);
     const dist = `${b.dist_high_pct >= 0 ? '+' : ''}${b.dist_high_pct}%`;
     const hm = b.high_pct_match;
     const shortMatch = (hm && hm.price > 0 && hm.match_tag !== '未贴合')
