@@ -662,6 +662,20 @@ function renderConfluenceStage(p) {
   }
   stage.style.display = 'block';
 
+  // 将核心共振标题、共振分 badge 与震荡区间 hint 合并紧凑展示，避免上下重复占行
+  if (badge && badge.parentElement) {
+    badge.parentElement.style.display = 'inline-flex';
+    badge.parentElement.style.flexWrap = 'wrap';
+    badge.parentElement.style.alignItems = 'center';
+    badge.parentElement.style.gap = '8px';
+  }
+  if (hint && badge && badge.parentElement && hint.parentElement !== badge.parentElement) {
+    hint.style.fontSize = '0.8rem';
+    hint.style.color = '#94a3b8';
+    hint.style.fontWeight = '600';
+    badge.parentElement.appendChild(hint);
+  }
+
   // 1. 优先使用后端结构化 confluence_data（后续升级 indicators.py 后自动启用）
   if (p.confluence_data && typeof p.confluence_data === 'object') {
     const cd = p.confluence_data;
