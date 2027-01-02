@@ -662,18 +662,12 @@ function renderConfluenceStage(p) {
   }
   stage.style.display = 'block';
 
-  // 将核心共振标题、共振分 badge 与震荡区间 hint 合并紧凑展示，避免上下重复占行
+  // 隐藏顶部「威科夫 × 百分比结构线 · 核心共振映射」+「共振分」整行，内容改挂到下方台阶共振表标题后
   if (badge && badge.parentElement) {
-    badge.parentElement.style.display = 'inline-flex';
-    badge.parentElement.style.flexWrap = 'wrap';
-    badge.parentElement.style.alignItems = 'center';
-    badge.parentElement.style.gap = '8px';
+    badge.parentElement.style.display = 'none';
   }
-  if (hint && badge && badge.parentElement && hint.parentElement !== badge.parentElement) {
-    hint.style.fontSize = '0.8rem';
-    hint.style.color = '#94a3b8';
-    hint.style.fontWeight = '600';
-    badge.parentElement.appendChild(hint);
+  if (hint) {
+    hint.style.display = 'none';
   }
 
   // 把独立渲染的「关键台阶线位 × 威科夫事件共振」表格直接搬进 #confluence-stage 卡片内部合并展示
@@ -694,6 +688,21 @@ function renderConfluenceStage(p) {
       targetCard.style.boxShadow = 'none';
       targetCard.style.padding = '0';
       stage.appendChild(targetCard);
+
+      // 把「震荡区间[...] · ...」直接拼到「关键台阶线位 × 威科夫事件共振 (...)」标题后面
+      const hintTxt = (hint && hint.textContent) ? hint.textContent.trim() : '';
+      if (hintTxt) {
+        const titleEl = Array.from(targetCard.querySelectorAll('div, span, h3, h4')).find(el =>
+          el.children.length === 0 && (el.textContent || '').includes('关键台阶线位 × 威科夫事件共振')
+        );
+        if (titleEl && !titleEl.parentElement.querySelector('.conf-hint-inline')) {
+          const span = document.createElement('span');
+          span.className = 'conf-hint-inline';
+          span.style.cssText = 'margin-left:8px;font-size:0.8rem;color:#94a3b8;font-weight:600;white-space:nowrap;';
+          span.textContent = `· ${hintTxt}`;
+          titleEl.parentElement.appendChild(span);
+        }
+      }
     }
   }, 60);
 
