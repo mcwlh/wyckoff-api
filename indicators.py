@@ -973,14 +973,9 @@ def compute_pct_levels(df: pd.DataFrame, anchor_input: str = "", trough_pct: flo
             )
         return f"<span style='{st}'>{text}</span>"
 
-    p_ma5 = _pill(f"MA5:{ma5_val:.2f}", latest_close >= ma5_val)
-    p_ma10 = _pill(f"MA10:{ma10_val:.2f}", latest_close >= ma10_val)
-    p_ang = _pill(f"MA20角度:{ma20_ang:+.1f}°", ma20_ang >= 45.0)
-    pills_html = f" &nbsp; {p_ma5} {p_ma10} {p_ang}"
-
     ui_banner = (
         f"📐 [波谷低价·前复权] {base_low}元 ({base_date} · +{cur_gain_pct}%) ｜ "
-        f"下方支撑 {ns['price']}元 ｜ 上方压力 {nr['price']}元{pills_html}"
+        f"下方支撑 {ns['price']}元 ｜ 上方压力 {nr['price']}元"
     )
     prompt_block = f"波谷低价基准:{base_low}元({base_date}, +{cur_gain_pct}%) ｜ 紧邻支撑:{ns['price']}元({ns['diff_desc']}) ｜ 紧邻压力:{nr['price']}元({nr['diff_desc']})"
     return {
