@@ -891,6 +891,21 @@ function renderPctRulerStyled(text) {
   }).join('');
 }
 
+function renderZtZbPills(summary) {
+  if (!summary) return '';
+  const parts = String(summary).split(/\s*·\s*/).filter(Boolean);
+  const styles = [
+    'color:#d8b4fe;background:linear-gradient(135deg,rgba(139,92,246,0.22),rgba(109,40,217,0.14));border:1px solid rgba(167,139,250,0.48);',
+    'color:#7dd3fc;background:linear-gradient(135deg,rgba(14,165,233,0.20),rgba(2,132,199,0.12));border:1px solid rgba(56,189,248,0.45);',
+    'color:#fcd34d;background:linear-gradient(135deg,rgba(245,158,11,0.20),rgba(217,119,6,0.12));border:1px solid rgba(251,191,36,0.45);'
+  ];
+  return parts.map((txt, idx) => {
+    const st = styles[idx] || styles[0];
+    const safe = txt.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    return `<span style="display:inline-flex;align-items:center;font-size:0.82rem;font-weight:700;padding:3px 10px;border-radius:999px;white-space:nowrap;letter-spacing:0.2px;box-shadow:0 1px 4px rgba(0,0,0,0.22);${st}">${safe}</span>`;
+  }).join('');
+}
+
 function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   document.getElementById('status-wrap').style.display = 'block';
   const pctVal = (p.latest_pct !== null && p.latest_pct !== undefined && !Number.isNaN(Number(p.latest_pct)))
@@ -907,9 +922,9 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
     `<span style="font-size:1.18rem;font-weight:800;color:#f8fafc;letter-spacing:0.3px;">${p.display_title}</span>` +
     `<span style="font-size:1.12rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:1px 10px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
     pctHtml +
-    (p.zt_zb_summary ? `<span style="font-size:0.86rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 9px;border-radius:6px;white-space:nowrap;">${p.zt_zb_summary}</span>` : '') +
+    renderZtZbPills(p.zt_zb_summary) +
     snapBadge +
-    `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:2px;font-size:0.78rem;color:#94a3b8;">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</div>`;
+    `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:4px;font-size:0.78rem;color:#94a3b8;letter-spacing:0.2px;">${p.mode_label} · ${p.latest_date} · ${p.data_source}${p.data_elapsed_sec != null ? ' · ' + p.data_elapsed_sec + 's' : ''}</div>`;
 
   const degEl = document.getElementById('deg-banner');
   if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
@@ -1331,8 +1346,8 @@ async function startAnalysis() {
             `<span style="font-size:1.18rem;font-weight:800;color:#f8fafc;letter-spacing:0.3px;">${p.display_title}</span>` +
             `<span style="font-size:1.12rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:1px 10px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
             pctStyled +
-            (p.zt_zb_summary ? `<span style="font-size:0.86rem;font-weight:700;color:#c4b5fd;background:rgba(139,92,246,0.18);border:1px solid rgba(167,139,250,0.45);padding:2px 9px;border-radius:6px;white-space:nowrap;">${p.zt_zb_summary}</span>` : '') +
-            `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:2px;font-size:0.78rem;color:#94a3b8;">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</div>`;
+            renderZtZbPills(p.zt_zb_summary) +
+            `<div class="m-dim" style="width:100%;flex-basis:100%;margin-top:4px;font-size:0.78rem;color:#94a3b8;letter-spacing:0.2px;">${p.mode_label} · ${p.latest_date} · ${p.data_source} · ${p.data_elapsed_sec}s</div>`;
           const degEl = document.getElementById('deg-banner');
           if (p.degraded_banner) { degEl.innerText = p.degraded_banner; degEl.style.display = 'block'; }
           else { degEl.style.display = 'none'; }
