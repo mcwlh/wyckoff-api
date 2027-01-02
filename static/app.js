@@ -950,7 +950,7 @@ function renderMetaHeader(p, isSnapshot = false, savedAt = '') {
   const snapBadge = isSnapshot ? `<span style="background:rgba(56,189,248,0.18);border:1px solid #38bdf8;color:#7dd3fc;padding:0 6px;border-radius:4px;font-size:0.74rem;font-weight:700;">快照 ${savedAt}</span>` : '';
 
   document.getElementById('meta-text').innerHTML =
-    `<span style="font-size:1.35rem;font-weight:800;color:#f8fafc;letter-spacing:0.4px;">${p.display_title}</span>` +
+    `<span style="font-size:1.75rem;line-height:1.15;font-weight:800;color:#f8fafc;letter-spacing:0.6px;margin-right:4px;">${p.display_title}</span>` +
     `<span style="font-size:1.28rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:2px 12px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
     pctHtml +
     renderZtZbPills(p.zt_zb_summary) +
@@ -1123,7 +1123,86 @@ function ensureAsofInput() {
     `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 8px;font-size:0.86rem;color-scheme:dark;width:146px;flex:0 0 146px;">` +
     `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 12px;font-size:0.82rem;cursor:pointer;white-space:nowrap;width:auto;min-width:52px;flex:0 0 auto;">最新</button>`;
   tf.parentElement.insertBefore(wrap, tf.nextSibling);
+
+  // 调整顶部按钮顺序：代码 -> 日期+最新 -> 记住密码 -> 开始研判 -> [◀前1日 / 后1日▶ / 📋复制战报]
+  const parent = tf.parentElement;
+  if (parent) {
+    parent.style.display = 'flex';
+    parent.style.flexWrap = 'wrap';
+    parent.style.alignItems = 'center';
+    parent.style.gap = '6px';
+    const symEl = document.getElementById('symbol');
+    const codeEl = document.getElementById('code');
+    const btnEl = document.getElementById('btn');
+    if (symEl) symEl.style.order = '1';
+    wrap.style.order = '2';
+    if (codeEl) codeEl.style.order = '3';
+    if (btnEl) btnEl.style.order = '4';
+    if (!document.getElementById('extra-tools-wrap')) {
+      const tools = document.createElement('span');
+      tools.id = 'extra-tools-wrap';
+      tools.style.cssText = 'display:inline-flex;align-items:center;gap:6px;order:5;flex:0 0 auto;white-space:nowrap;margin-left:auto;';
+      tools.innerHTML =
+        `<button type="button" onclick="shiftAsofDate(-1)" title="上一个交易日并研判" style="background:#0f172a;color:#7dd3fc;border:1px solid rgba(56,189,248,0.4);border-radius:6px;padding:5px 10px;font-size:0.8rem;cursor:pointer;white-space:nowrap;">◀ 前1日</button>` +
+        `<button type="button" onclick="shiftAsofDate(1)" title="下一个交易日并研判" style="background:#0f172a;color:#7dd3fc;border:1px solid rgba(56,189,248,0.4);border-radius:6px;padding:5px 10px;font-size:0.8rem;cursor:pointer;white-space:nowrap;">后1日 ▶</button>` +
+        `<button type="button" id="copy-report-btn" onclick="copyBattleReport()" title="一键复制当前战报到剪贴板" style="background:#1e293b;color:#fde047;border:1px solid rgba(250,204,21,0.45);border-radius:6px;padding:5px 10px;font-size:0.8rem;cursor:pointer;white-space:nowrap;">📋 复制战报</button>`;
+      parent.appendChild(tools);
+    }
+  }
   return document.getElementById('asof-date');
+}
+
+function shiftAsofDate(deltaDays) {
+  const el = document.getElementById('asof-date');
+  if (!el) return;
+  let base = el.value ? new Date(el.value + 'T00:00:00') : new Date();
+  const step = deltaDays >= 0 ? 1 : -1;
+  base.setDate(base.getDate() + step);
+  while (base.getDay() === 0 || base.getDay() === 6) {
+    base.setDate(base.getDate() + step);
+  }
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, '0');
+  const d = String(base.getDate()).padStart(2, '0');
+  el.value = `${y}-${m}-${d}`;
+  startAnalysis();
+}
+
+function copyBattleReport() {
+  const btn = document.getElementById('copy-report-btn');
+  const metaTxt = (document.getElementById('meta-text')?.innerText || '').trim().replace(/\n+/g, ' | ');
+  const pctTxt = (document.getElementById('pct-ruler')?.innerText || '').trim().replace(/\n+/g, ' ');
+  const coreTxt = (document.getElementById('core-ruler')?.innerText || '').trim().replace(/\n+/g, ' ');
+  if (!metaTxt) {
+    alert('请先研判一只股票后再复制战报');
+    return;
+  }
+  const lines = [
+    `【A股研判战报】`,
+    metaTxt,
+    pctTxt ? `结构线位：${pctTxt}` : '',
+    coreTxt ? `核心状态：${coreTxt}` : ''
+  ].filter(Boolean);
+  const report = lines.join('\n');
+  navigator.clipboard.writeText(report).then(() => {
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = '✅ 已复制';
+      setTimeout(() => { btn.innerText = old; }, 1500);
+    }
+  }).catch(() => {
+    const ta = document.createElement('textarea');
+    ta.value = report;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    document.body.removeChild(ta);
+    if (btn) {
+      const old = btn.innerText;
+      btn.innerText = '✅ 已复制';
+      setTimeout(() => { btn.innerText = old; }, 1500);
+    }
+  });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
@@ -1387,7 +1466,7 @@ async function startAnalysis() {
             ? `<span style="font-size:1.18rem;font-weight:800;color:${pctColor};background:${pctBg};border:1px solid ${pctBorder};padding:2px 12px;border-radius:6px;">${pctVal > 0 ? '+' : ''}${pctVal.toFixed(2)}%</span>`
             : '';
           document.getElementById('meta-text').innerHTML =
-            `<span style="font-size:1.35rem;font-weight:800;color:#f8fafc;letter-spacing:0.4px;">${p.display_title}</span>` +
+            `<span style="font-size:1.75rem;line-height:1.15;font-weight:800;color:#f8fafc;letter-spacing:0.6px;margin-right:4px;">${p.display_title}</span>` +
             `<span style="font-size:1.28rem;font-weight:800;color:#fde047;background:rgba(234,179,8,0.12);border:1px solid rgba(250,204,21,0.4);padding:2px 12px;border-radius:6px;">${Number(p.latest_close).toFixed(2)}元</span>` +
             pctStyled +
             renderZtZbPills(p.zt_zb_summary) +
