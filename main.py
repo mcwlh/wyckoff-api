@@ -31,8 +31,8 @@ from llm_service import (
     render_modular_evidence_html, call_llm, stream_llm
 )
 
-APP_VERSION = "7.9.4.48"
-CACHE_VER = "v79448"
+APP_VERSION = "7.9.4.49"
+CACHE_VER = "v79449"
 
 app = FastAPI(title="A股研判终端", version=APP_VERSION)
 
