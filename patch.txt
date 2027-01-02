@@ -23,8 +23,12 @@
   }
 >>>>>>> REPLACE
 <<<<<<< SEARCH
-      // 给「现价」行补充查询日期的收盘价/实时价明确标注
+      stage.appendChild(targetCard);
+    }
+  }, 60);
 =======
+      stage.appendChild(targetCard);
+
       // 把「震荡区间[...] · ...」直接拼到「关键台阶线位 × 威科夫事件共振 (...)」标题后面
       const hintTxt = (hint && hint.textContent) ? hint.textContent.trim() : '';
       if (hintTxt) {
@@ -39,6 +43,6 @@
           titleEl.parentElement.appendChild(span);
         }
       }
-
-      // 给「现价」行补充查询日期的收盘价/实时价明确标注
+    }
+  }, 60);
 >>>>>>> REPLACE
