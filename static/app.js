@@ -1376,12 +1376,18 @@ async function startAnalysis() {
           llmEl = document.getElementById('llm-target');
         } else if (p.type === 'delta') {
           txt += p.content || '';
-          const targetEl = llmEl || document.getElementById('llm-target');
-          if (targetEl) targetEl.innerHTML = md2html(txt);
+          const targetEl = document.getElementById('llm-target') || llmEl;
+          if (targetEl) {
+            targetEl.innerHTML = md2html(txt);
+            targetEl.style.cssText = 'display:block!important;visibility:visible!important;opacity:1!important;color:#e2e8f0!important;font-size:14px!important;line-height:1.65!important;padding:10px 4px!important;min-height:40px!important;';
+          }
         } else if (p.type === 'done') {
           const finalTxt = p.analysis || txt;
-          const targetEl = llmEl || document.getElementById('llm-target');
-          if (targetEl && finalTxt) targetEl.innerHTML = md2html(finalTxt);
+          const targetEl = document.getElementById('llm-target') || llmEl;
+          if (targetEl && finalTxt) {
+            targetEl.innerHTML = md2html(finalTxt);
+            targetEl.style.cssText = 'display:block!important;visibility:visible!important;opacity:1!important;color:#e2e8f0!important;font-size:14px!important;line-height:1.65!important;padding:10px 4px!important;min-height:40px!important;';
+          }
           const b = document.getElementById('llm-badge');
           const tInfo = p.ttft_sec != null ? ` · 首字 ${p.ttft_sec}s` : '';
           if (b) b.innerText = p.degraded_llm ? `⚠️ 已降级 (${p.elapsed_sec}s)` : `✅ 总耗时 ${p.elapsed_sec}s${tInfo}`;
