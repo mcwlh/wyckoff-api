@@ -1024,24 +1024,17 @@ function getEffectiveCode() {
 }
 
 function ensureAsofInput() {
-  if (document.getElementById('asof-date')) return document.getElementById('asof-date');
   const tf = document.getElementById('timeframe');
+  if (tf) tf.style.display = 'none';
+  if (document.getElementById('asof-date')) return document.getElementById('asof-date');
   if (!tf || !tf.parentElement) return null;
-  const row = tf.parentElement;
-  row.style.flexWrap = 'wrap';
-  row.style.alignItems = 'center';
-  row.style.gap = '8px';
-
   const wrap = document.createElement('div');
   wrap.id = 'asof-wrap';
   wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap;';
   wrap.innerHTML =
-    `<span style="color:#94a3b8;font-size:0.8rem;flex-shrink:0;">历史回放:</span>` +
-    `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 8px;font-size:0.84rem;color-scheme:dark;width:142px;flex-shrink:0;">` +
-    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:0.8rem;cursor:pointer;white-space:nowrap;flex-shrink:0;">最新</button>`;
-
-  row.parentElement.insertBefore(wrap, row.nextSibling);
-  wrap.style.marginTop = '6px';
+    `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 8px;font-size:0.86rem;color-scheme:dark;width:146px;flex-shrink:0;">` +
+    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:0.82rem;cursor:pointer;white-space:nowrap;flex-shrink:0;">最新</button>`;
+  tf.parentElement.insertBefore(wrap, tf.nextSibling);
   return document.getElementById('asof-date');
 }
 
