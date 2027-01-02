@@ -676,6 +676,27 @@ function renderConfluenceStage(p) {
     badge.parentElement.appendChild(hint);
   }
 
+  // 把独立渲染的「关键台阶线位 × 威科夫事件共振」表格直接搬进 #confluence-stage 卡片内部合并展示
+  setTimeout(() => {
+    const oldMerged = stage.querySelector('.merged-pct-table-wrap');
+    if (oldMerged) oldMerged.remove();
+    const candidates = Array.from(document.querySelectorAll('#evidence-area div, #evidence-area section, #evidence-area table'));
+    const targetCard = candidates.find(el => {
+      if (stage.contains(el)) return false;
+      const t = (el.textContent || '');
+      return t.includes('关键台阶线位 × 威科夫事件共振') && el.querySelector('table');
+    });
+    if (targetCard) {
+      targetCard.classList.add('merged-pct-table-wrap');
+      targetCard.style.marginTop = '8px';
+      targetCard.style.border = 'none';
+      targetCard.style.background = 'transparent';
+      targetCard.style.boxShadow = 'none';
+      targetCard.style.padding = '0';
+      stage.appendChild(targetCard);
+    }
+  }, 60);
+
   // 1. 优先使用后端结构化 confluence_data（后续升级 indicators.py 后自动启用）
   if (p.confluence_data && typeof p.confluence_data === 'object') {
     const cd = p.confluence_data;
