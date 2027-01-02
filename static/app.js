@@ -1030,10 +1030,10 @@ function ensureAsofInput() {
   if (!tf || !tf.parentElement) return null;
   const wrap = document.createElement('div');
   wrap.id = 'asof-wrap';
-  wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex-shrink:0;white-space:nowrap;';
+  wrap.style.cssText = 'display:inline-flex;align-items:center;gap:6px;flex:0 0 auto;width:auto;white-space:nowrap;';
   wrap.innerHTML =
-    `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 8px;font-size:0.86rem;color-scheme:dark;width:146px;flex-shrink:0;">` +
-    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 10px;font-size:0.82rem;cursor:pointer;white-space:nowrap;flex-shrink:0;">最新</button>`;
+    `<input id="asof-date" type="date" title="指定历史日期（留空为最新）" style="background:#0f172a;color:#e2e8f0;border:1px solid #334155;border-radius:6px;padding:5px 8px;font-size:0.86rem;color-scheme:dark;width:146px;flex:0 0 146px;">` +
+    `<button type="button" onclick="const d=document.getElementById('asof-date');if(d)d.value='';" title="恢复最新日期" style="background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:6px;padding:5px 12px;font-size:0.82rem;cursor:pointer;white-space:nowrap;width:auto;min-width:52px;flex:0 0 auto;">最新</button>`;
   tf.parentElement.insertBefore(wrap, tf.nextSibling);
   return document.getElementById('asof-date');
 }
