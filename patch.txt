@@ -1,0 +1,43 @@
+<<<FILE: indicators.py>>>
+<<<<<<< SEARCH
+def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
+    trough_pct = 45.0 if freq == "d" else 12.0
+=======
+def compute_backtest_recap(df: pd.DataFrame, freq: str = "d", anchor_input: str = "", mode: str = "emotion") -> List[Dict[str, Any]]:
+    return []
+    trough_pct = 45.0 if freq == "d" else 12.0
+>>>>>>> REPLACE
+
+<<<FILE: llm_service.py>>>
+<<<<<<< SEARCH
+    return f"""
+    <div class="syn-card">
+      <div class="syn-head">
+        <span>⚖️ 综合证据强度评分 & 冲突惩罚（{syn['mode_label']}）</span>
+        <span class="syn-score">净分 <b>{syn['net_score']:+d}</b> / 100（毛分 {syn['gross_score']:+d} · 冲突扣 -{syn['penalty']}）</span>
+      </div>
+      <div class="syn-bias">{syn['bias_label']}</div>
+      <div class="rr-bar">
+        <span>👑 <b>龙头：</b>{leader['summary']}</span>
+        <span>🎯 <b>盈亏比：</b>{syn['rr_label']}</span>
+        <span>📊 <b>胜率：</b>{wr_txt}</span>
+        <span>🧭 <b>强弱：</b>{rs_txt}</span>
+      </div>
+      {conf_banner}
+      <div class="syn-conf-box">
+        <div style="font-size:0.78rem;color:#fca5a5;font-weight:bold;margin-bottom:2px;">冲突检测与扣分：</div>
+        {conflict_html}
+      </div>
+      <div class="scen-grid">
+        <div class="scen-box scen-bull"><b>📈 多头触发：</b>{syn['bull_scenario']}</div>
+        <div class="scen-box scen-bear"><b>📉 空头走弱：</b>{syn['bear_scenario']}</div>
+      </div>
+      <div class="inval-bar">🛑 <b>失效条件：</b>{syn['invalidation']}</div>
+    </div>
+
+    {recap_html}
+    {em_ff_placeholder}
+=======
+    return f"""
+    {em_ff_placeholder}
+>>>>>>> REPLACE
